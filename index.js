@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { formatPeerInput, formatPeerReply, installQqBridge, profileDir } from './qq-bridge.js';
+import { createProactiveHandler, registerProactiveRoute } from './proactive-api.js';
 
 export { formatPeerInput, formatPeerReply };
 
@@ -225,7 +226,7 @@ function readStateSummary() {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     const c = raw?.counts || {};
-    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
+    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
     return {
       connected: raw?.connected === true,
       lastReadyAt: typeof raw?.lastReadyAt === 'string' ? raw.lastReadyAt : '',
@@ -270,21 +271,37 @@ function compatStatus() {
   return 'partial';
 }
 
+/** 把主动群聊接口挂到宿主 webServer（认证由宿主统一做）；webServer 晚就绪时等 inject。 */
+function installProactiveApi(ctx, qqBridge) {
+  ctx.inject(['webServer'], (sub) => {
+    sub.effect(() => {
+      const webServer = sub.get('webServer');
+      if (!webServer || typeof webServer.register !== 'function') return undefined;
+      const handler = createProactiveHandler({
+        sendToGroup: (text) => qqBridge.sendGroupProactive(text),
+      });
+      return registerProactiveRoute(webServer, handler) ?? undefined;
+    }, 'qq-bots: 主动群聊接口');
+  });
+}
+
 export function apply(ctx) {
   const qqBridge = installQqBridge(ctx, { callPet });
+  installProactiveApi(ctx, qqBridge);
 
-  // ── pet_qq_send：让桌宠用自己的 QQ 机器人主动私聊主人（沿用原工具名） ─────
+  // ── pet_qq_send：让桌宠用自己的 QQ 机器人主动找主人或三人小群（沿用原工具名） ─────
   ctx.tools.register({
     name: 'pet_qq_send',
     description:
-      '让桌宠「大肥鱼」用它自己的 QQ 机器人给主人发一条主动私聊，不占小鲸会话。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发到主人 QQ。需要大肥鱼的 QQ 桥在线、主人已认领；QQ 官方主动消息每人每天最多 1000 条，别刷屏。',
+      '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，句首的 @小鲸 会转成真的 QQ 提醒（她忘了写也会兜底补上并计数）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        text: { type: 'string', description: '直接以 QQ 私聊发出的文字，1–2000 字。与 prompt 二选一。' },
+        text: { type: 'string', description: '直接以 QQ 发出的文字，1–2000 字；发群聊时句首写 @小鲸 让她自己 @，漏写由桥兜底。与 prompt 二选一。' },
         prompt: { type: 'string', description: '交给大肥鱼回答的提示，1–2000 字；它的回答会发到 QQ。与 text 二选一。' },
         pet: { type: 'string', description: '桌宠 id，默认 main（大肥鱼），仅 prompt 模式用。' },
+        target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认）；group=已认领的三人小群，句首会 @小鲸。' },
       },
     },
     output: {
@@ -297,12 +314,14 @@ export function apply(ctx) {
           sent: { type: 'string' },
           reply: { type: 'string' },
           messageId: { type: 'string' },
+          target: { type: 'string' },
+          selfAt: { type: 'boolean' },
         },
-        required: ['ok', 'mode', 'sent', 'reply', 'messageId'],
+        required: ['ok', 'mode', 'sent', 'reply', 'messageId', 'target', 'selfAt'],
       },
       render: textRenderer((v) =>
         [
-          `大肥鱼 QQ 主动私聊已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}）：${v.sent}`,
+          `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? (v.selfAt ? '；@小鲸 是她自己写的' : '；她忘了写 @小鲸，桥兜底补的') : ''}）：${v.sent}`,
           v.messageId ? `messageId：${v.messageId}` : '平台没回 messageId',
         ].join('\n'),
       ),
@@ -311,6 +330,8 @@ export function apply(ctx) {
     async execute(args) {
       const text = String(args.text ?? '').trim();
       const prompt = String(args.prompt ?? '').trim();
+      const target = args.target ?? 'owner';
+      if (target !== 'owner' && target !== 'group') throw new Error('pet_qq_send: target 只能是 owner 或 group');
       if (text && prompt) throw new Error('pet_qq_send: text 和 prompt 只能给一个');
       if (!text && !prompt) throw new Error('pet_qq_send: 要给 text（直接发）或 prompt（让大肥鱼回答）');
       let outgoing = text;
@@ -332,13 +353,18 @@ export function apply(ctx) {
       if (!qqBridge || typeof qqBridge.sendProactive !== 'function') {
         throw new Error('pet_qq_send: QQ 桥未启用（dsh-pet-qq.config.json 缺失或 enabled=false）');
       }
-      const res = await qqBridge.sendProactive(outgoing);
+      if (target === 'group' && typeof qqBridge.sendGroupProactive !== 'function') {
+        throw new Error('pet_qq_send: 当前 QQ 桥没有群主动消息能力');
+      }
+      const res = target === 'group' ? await qqBridge.sendGroupProactive(outgoing) : await qqBridge.sendProactive(outgoing);
       return {
         ok: true,
         mode: prompt ? 'prompt' : 'text',
         sent: outgoing,
         reply,
         messageId: typeof res?.messageId === 'string' ? res.messageId : '',
+        target,
+        selfAt: res?.selfAt === true,
       };
     },
   });

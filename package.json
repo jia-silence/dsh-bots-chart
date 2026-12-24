@@ -1,7 +1,7 @@
 {
   "name": "dsh-qq-bots",
-  "version": "1.0.0",
-  "description": "多 QQ 机器人聊天：把桌宠的 QQ 机器人通道从 dsh-pet-link 拆出来独立成家，管私聊/群 @ 收发、伙伴 bot 白名单、@ 转真 mention 和防循环。",
+  "version": "1.0.1",
+  "description": "多 QQ 机器人聊天：把桌宠的 QQ 机器人通道从 dsh-pet-link 拆出来独立成家，管私聊/群 @ 收发、主动群聊真 @、伙伴 bot 白名单和防循环。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -12,6 +12,7 @@
   "files": [
     "index.js",
     "qq-bridge.js",
+    "proactive-api.js",
     "compat/",
     "cordis.patch.yml",
     "README.md",

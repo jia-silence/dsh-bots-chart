@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
-import { formatPeerInput, formatPeerReply } from '../qq-bridge.js';
+import { buildGroupProactiveRequest, formatPeerInput, formatPeerReply } from '../qq-bridge.js';
+import { createProactiveHandler, PROACTIVE_ROUTE } from '../proactive-api.js';
 
 const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'D3990D13DA03965738551ED100504EBE' };
 const MENTION = '<qqbot-at-user id="D3990D13DA03965738551ED100504EBE" />';
@@ -36,6 +38,19 @@ test('formatPeerReply：昵称来自身份表，不是写死的；缺 name/menti
   assert.deepEqual(formatPeerReply(other, '@小Q 你好'), { text: '<qqbot-at-user id="QQ_ID_0001" /> 你好', selfAt: true });
   assert.throws(() => formatPeerReply({ name: '小鲸' }, 'hi'), /mentionId/);
   assert.throws(() => formatPeerReply({ mentionId: 'x' }, 'hi'), /peer\.name/);
+});
+
+test('主动群消息请求：走 msg_type=2 Markdown，mention 不写成纯文本 content', () => {
+  const out = formatPeerReply(PEER, '@小鲸 上午好');
+  const req = buildGroupProactiveRequest(' GROUP_OPENID ', out.text);
+  assert.deepEqual(req, {
+    target: { scope: 'group', targetId: 'GROUP_OPENID' },
+    msgType: 2,
+    markdown: { content: `${MENTION} 上午好` },
+  });
+  assert.equal('content' in req, false);
+  assert.equal('msgId' in req.target, false);
+  assert.throws(() => buildGroupProactiveRequest('', 'x'), /groupOpenid/);
 });
 
 function loadRenderer(mentions) {
@@ -74,4 +89,56 @@ test('dsh-im renderer：多个身份按最长昵称优先，不自动 ping', () 
   const target = { scope: 'group' };
   assert.equal(render('@小鱼干 和 @小鱼', target), '<qqbot-at-user id="ID_DRIED" /> 和 <qqbot-at-user id="ID_SMALL" />');
   assert.equal(render('今天天气不错', target), '今天天气不错');
+});
+
+async function callApi(sendToGroup, { method = 'POST', url = `${PROACTIVE_ROUTE}/api/group-proactive`, body = '' } = {}) {
+  const handler = createProactiveHandler({ sendToGroup });
+  let status = 0;
+  let text = '';
+  const req = new PassThrough();
+  req.method = method;
+  req.url = url;
+  const res = {
+    writableEnded: false,
+    writeHead(code) { status = code; },
+    end(chunk) { text += String(chunk ?? ''); this.writableEnded = true; },
+  };
+  const pending = handler(req, res);
+  req.end(body);
+  await pending;
+  return { status, json: JSON.parse(text) };
+}
+
+test('主动群聊接口：POST 把正文交给桥，并回 messageId / selfAt', async () => {
+  let seen = '';
+  const { status, json } = await callApi(async (text) => {
+    seen = text;
+    return { ok: true, messageId: 'ROBOT1.0_x', selfAt: true, sent: '<qqbot-at-user id="X" /> 嗨' };
+  }, { body: JSON.stringify({ text: '  @小鲸 嗨  ' }) });
+  assert.equal(status, 200);
+  assert.equal(seen, '@小鲸 嗨');
+  assert.equal(json.ok, true);
+  assert.equal(json.messageId, 'ROBOT1.0_x');
+  assert.equal(json.selfAt, true);
+});
+
+test('主动群聊接口：前缀剥不剥都认；方法、正文、JSON 错误都显式报', async () => {
+  const ok = await callApi(async () => ({ ok: true }), {
+    url: '/api/group-proactive',
+    body: JSON.stringify({ text: '在吗' }),
+  });
+  assert.equal(ok.status, 200);
+  assert.equal((await callApi(async () => ({ ok: true }), { method: 'GET', body: '' })).status, 405);
+  assert.equal((await callApi(async () => ({ ok: true }), { body: '{}' })).status, 400);
+  assert.equal((await callApi(async () => ({ ok: true }), { body: '{oops' })).status, 400);
+  assert.equal((await callApi(async () => ({ ok: true }), { url: '/api/nope', body: '{}' })).status, 404);
+});
+
+test('主动群聊接口：桥报错回 502 + 可读原因，不假装成功', async () => {
+  const { status, json } = await callApi(async () => {
+    throw new Error('大肥鱼 QQ 群主动消息发送失败：quota');
+  }, { body: JSON.stringify({ text: '@小鲸 嗨' }) });
+  assert.equal(status, 502);
+  assert.equal(json.ok, false);
+  assert.match(json.error, /quota/);
 });

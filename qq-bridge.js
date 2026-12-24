@@ -5,7 +5,8 @@
  * 1) 收：把主人从 QQ 私聊发来的文字交给 dsh-pet 的 POST /chat（和桌面上手动聊天
  *    走同一个入口：同一份人设、memory.json、日记和气泡），再把它的回复发回 QQ。
  *    不经过 DSH 会话，不占小鲸的上下文，也不用等小鲸转发。
- * 2) 发：sendProactive(text) 用同一个 QQ 机器人给已认领的主人发主动私聊（不带 msg_id）。
+ * 2) 发：sendProactive(text) 给已认领的主人发主动私聊；sendGroupProactive(text) 给已认领的
+ *    三人小群发主动消息，句首 @小鲸 转成 QQ 真 mention（漏写兜底补，并单独计数）。
  *    供 agent 在会话/定时任务里调用，让桌宠能主动找人。受 QQ 平台主动消息频控约束。
  *
  * 多 bot 群聊规则（这一层以前长在 dsh-pet-link 里，现在独立成家）：
@@ -62,6 +63,22 @@ export function formatPeerReply(peer, reply) {
   const body = raw.slice(match[0].length).trim();
   const gap = /^[，,、：:！!？?。.~～\-—]/u.test(body) ? '' : ' ';
   return { text: body ? `${mention}${gap}${body}` : mention, selfAt: true };
+}
+
+/**
+ * 主动群消息的请求体。必须是 msg_type=2 的 Markdown：QQ 只在 Markdown 消息里
+ * 把 <qqbot-at-user id="…" /> 渲染成真 @；如果走 sendText（纯文本 msg_type=0），
+ * 手机上只会看到这串标签原文，对方也不会被提醒/唤醒。
+ * 不带 msgId，SDK 的 send() 会按主动消息发到已认领的群。
+ */
+export function buildGroupProactiveRequest(groupOpenid, markdown) {
+  const targetId = typeof groupOpenid === 'string' ? groupOpenid.trim() : '';
+  if (!targetId) throw new Error('qq-bots: buildGroupProactiveRequest 需要 groupOpenid');
+  return {
+    target: { scope: 'group', targetId },
+    msgType: 2,
+    markdown: { content: String(markdown ?? '') },
+  };
 }
 
 /**
@@ -130,9 +147,12 @@ function freshState(appId) {
     lastProactiveAt: null,
     lastProactiveError: null,
     lastProactiveErrorAt: null,
+    lastGroupProactiveAt: null,
+    lastGroupProactiveError: null,
+    lastGroupProactiveErrorAt: null,
     lastError: null,
     lastErrorAt: null,
-    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
+    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
   };
 }
 
@@ -140,7 +160,7 @@ function loadState(appId) {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     if (raw && raw.version === 1 && raw.botAppId === appId) {
-      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, ...(raw.counts || {}) };
+      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, ...(raw.counts || {}) };
       return { ...freshState(appId), ...raw };
     }
   } catch {
@@ -536,6 +556,52 @@ export function installQqBridge(ctx, { callPet }) {
     }
   }
 
+  // ── 主动群聊：大肥鱼的 QQ 机器人 → 已认领的三人小群（句首 @小鲸） ─────────
+  // 大肥鱼自己写 @小鲸 就采用她的（groupProactiveSelfAt）；忘了才兜底补 mention
+  // （groupProactiveFallbackAt），兜底不是沉默的，状态里看得见她又忘了。
+  async function sendGroupProactive(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) throw new Error('大肥鱼 QQ 群主动消息：内容不能为空');
+    if (stopped) throw new Error('大肥鱼 QQ 桥已停止');
+    if (!config) config = readConfig();
+    if (!bot) throw new Error('大肥鱼的 QQ 桥还没连上');
+    if (!state) throw new Error('大肥鱼 QQ 桥状态未就绪');
+    if (!state.connected) throw new Error('大肥鱼的 QQ 桥当前不在线');
+    if (!state.groupOpenid) throw new Error('三人小群还没认领（先让大肥鱼在群里被 @ 一次）');
+    try {
+      const peer = (config?.allowedBotPeers || []).find((candidate) => candidate.name === '小鲸')
+        || (config?.allowedBotPeers || [])[0];
+      if (!peer) throw new Error('没有配置白名单伙伴小鲸，群主动消息不知道要 @ 谁');
+      const out = formatPeerReply(peer, raw);
+      if (Array.from(out.text).length > 2000) throw new Error('加 @小鲸 后超过 2000 字');
+      // 必须走 msg_type=2 Markdown：QQ 只在 Markdown 里把 mention 标签渲染成真 @。
+      // 之前用 sendText（msg_type=0 纯文本）导致群里原样显示 <qqbot-at-user …/>，小鲸被叫不醒。
+      // 不带 msgId → SDK 的 send() 走主动消息；目标是已认领群的 group_openid。
+      const result = await bot.send(buildGroupProactiveRequest(state.groupOpenid, out.text));
+      state.counts.proactiveGroup += 1;
+      if (out.selfAt) state.counts.groupProactiveSelfAt += 1;
+      else state.counts.groupProactiveFallbackAt += 1;
+      state.lastGroupProactiveAt = new Date().toISOString();
+      state.lastGroupProactiveError = null;
+      persist();
+      note(`group proactive sent (${Array.from(raw).length} chars, selfAt=${out.selfAt})`);
+      return {
+        ok: true,
+        messageId: result?.id ?? result?.message?.id ?? result?.messageId ?? '',
+        chars: Array.from(raw).length,
+        selfAt: out.selfAt,
+        sent: out.text,
+      };
+    } catch (error) {
+      const message = safe(error?.message ?? error);
+      state.lastGroupProactiveError = message;
+      state.lastGroupProactiveErrorAt = new Date().toISOString();
+      persist();
+      warn(`group proactive failed: ${message}`);
+      throw new Error(`大肥鱼 QQ 群主动消息发送失败：${message}`);
+    }
+  }
+
   ctx.effect(() => () => {
     stopped = true;
     if (restartTimer) clearTimeout(restartTimer);
@@ -548,5 +614,5 @@ export function installQqBridge(ctx, { callPet }) {
   });
 
   void launch();
-  return { sendProactive };
+  return { sendProactive, sendGroupProactive };
 }
