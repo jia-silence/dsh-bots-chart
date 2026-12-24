@@ -1,0 +1,6 @@
+node_modules/
+*.log
+dsh-pet-qq.config.json
+dsh-pet-qq.state.json
+dsh-qq-bots.compat.json
+dsh-qq-bots.compat-state.json

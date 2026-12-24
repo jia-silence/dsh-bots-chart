@@ -1,0 +1,46 @@
+{
+  "name": "dsh-qq-bots",
+  "version": "1.0.0",
+  "description": "多 QQ 机器人聊天：把桌宠的 QQ 机器人通道从 dsh-pet-link 拆出来独立成家，管私聊/群 @ 收发、伙伴 bot 白名单、@ 转真 mention 和防循环。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./qq-bridge": "./qq-bridge.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "qq-bridge.js",
+    "compat/",
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/qq-bots.test.mjs",
+    "patch:dsh-im": "node compat/patch-dsh-im.mjs"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-nodejs": "^1.1.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20.18",
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "qq",
+    "qqbot",
+    "multi-bot"
+  ],
+  "license": "MIT"
+}
