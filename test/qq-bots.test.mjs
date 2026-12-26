@@ -3,11 +3,17 @@ import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
-import { buildGroupProactiveRequest, formatPeerInput, formatPeerReply } from '../qq-bridge.js';
+import { buildGroupProactiveRequest, formatGroupProactiveReply, formatPeerInput, formatPeerReply } from '../qq-bridge.js';
 import { createProactiveHandler, PROACTIVE_ROUTE } from '../proactive-api.js';
 
 const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'D3990D13DA03965738551ED100504EBE' };
 const MENTION = '<qqbot-at-user id="D3990D13DA03965738551ED100504EBE" />';
+const OWNER_ID = 'OWNER_MEMBER_OPENID';
+const OWNER_TAG = `<qqbot-at-user id="${OWNER_ID}" />`;
+
+function ownerFormat(reply, targets) {
+  return formatGroupProactiveReply(PEER, reply, { ownerMentionId: OWNER_ID, ...(targets ? { targets } : {}) });
+}
 
 test('formatPeerInput：给桌宠看的群消息带来源标记和 @ 你', () => {
   assert.equal(formatPeerInput(PEER, '  在吗  '), '【QQ群】小鲸 @ 你：在吗');
@@ -51,6 +57,53 @@ test('主动群消息请求：走 msg_type=2 Markdown，mention 不写成纯文�
   assert.equal('content' in req, false);
   assert.equal('msgId' in req.target, false);
   assert.throws(() => buildGroupProactiveRequest('', 'x'), /groupOpenid/);
+});
+
+test('主动群回复：大肥鱼写 @小鲸 / @主人 / 两个都写 → 各自转真 mention', () => {
+  assert.deepEqual(ownerFormat('@小鲸 上午好'), {
+    text: `${MENTION} 上午好`, selfAt: true, fallback: false, mentioned: { peer: true, owner: false },
+  });
+  assert.deepEqual(ownerFormat('@主人 报表我看了'), {
+    text: `${OWNER_TAG} 报表我看了`, selfAt: false, fallback: false, mentioned: { peer: false, owner: true },
+  });
+  assert.deepEqual(ownerFormat('@小鲸 @主人 晚上好'), {
+    text: `${MENTION} ${OWNER_TAG} 晚上好`, selfAt: true, fallback: false, mentioned: { peer: true, owner: true },
+  });
+  assert.deepEqual(ownerFormat('@主人、＠小鲸，晚上好'), {
+    text: `${OWNER_TAG} ${MENTION}，晚上好`, selfAt: true, fallback: false, mentioned: { peer: true, owner: true },
+  });
+  assert.deepEqual(ownerFormat('**@主人**：喝茶吗'), {
+    text: `${OWNER_TAG}：喝茶吗`, selfAt: false, fallback: false, mentioned: { peer: false, owner: true },
+  });
+  assert.deepEqual(ownerFormat('@小鲸和@主人 一起晚上好'), {
+    text: `${MENTION} ${OWNER_TAG} 一起晚上好`, selfAt: true, fallback: false, mentioned: { peer: true, owner: true },
+  });
+});
+
+test('主动群回复：她一个 @ 都没写，才按目标兜底；老调用仍默认 @小鲸', () => {
+  assert.deepEqual(ownerFormat('听得到', ['owner']), {
+    text: `${OWNER_TAG} 听得到`, selfAt: false, fallback: true, mentioned: { peer: false, owner: true },
+  });
+  assert.deepEqual(ownerFormat('听得到', ['peer', 'owner']), {
+    text: `${MENTION} ${OWNER_TAG} 听得到`, selfAt: false, fallback: true, mentioned: { peer: true, owner: true },
+  });
+  const legacy = formatGroupProactiveReply(PEER, '听得到');
+  assert.deepEqual(legacy, {
+    text: `${MENTION} 听得到`, selfAt: false, fallback: true, mentioned: { peer: true, owner: false },
+  });
+  // 她自己写了就尊重她写的，上游 targets 不能改口。
+  assert.deepEqual(ownerFormat('@主人 听得到', ['peer']), {
+    text: `${OWNER_TAG} 听得到`, selfAt: false, fallback: false, mentioned: { peer: false, owner: true },
+  });
+});
+
+test('主动群回复：只在句首生效，不误伤别的名字、句中 @、缺主人 id', () => {
+  assert.equal(ownerFormat('回 @主人 一下', ['owner']).text, `${OWNER_TAG} 回 @主人 一下`);
+  assert.equal(ownerFormat('回 @主人 一下', ['owner']).fallback, true);
+  assert.equal(ownerFormat('@小鲸鱼 你好', ['owner']).text, `${OWNER_TAG} @小鲸鱼 你好`);
+  assert.equal(ownerFormat('@主人 你好').text, `${OWNER_TAG} 你好`);
+  assert.throws(() => formatGroupProactiveReply(PEER, '@主人 你好'), /member_openid/);
+  assert.throws(() => formatGroupProactiveReply(PEER, '嗨', { targets: ['owner'] }), /member_openid/);
 });
 
 function loadRenderer(mentions) {
@@ -120,6 +173,26 @@ test('主动群聊接口：POST 把正文交给桥，并回 messageId / selfAt',
   assert.equal(json.ok, true);
   assert.equal(json.messageId, 'ROBOT1.0_x');
   assert.equal(json.selfAt, true);
+});
+
+test('主动群聊接口：targets 只透传 peer/owner 白名单，缺省时不传第二参', async () => {
+  let seenOptions = 'unset';
+  const res = await callApi(async (_text, options) => {
+    seenOptions = options;
+    return { ok: true };
+  }, { body: JSON.stringify({ text: '嗨', targets: ['owner', 'owner', 'admin', 'peer'] }) });
+  assert.equal(res.status, 200);
+  assert.deepEqual(seenOptions, { targets: ['owner', 'peer'] });
+  await callApi(async (_text, options) => {
+    seenOptions = options;
+    return { ok: true };
+  }, { body: JSON.stringify({ text: '嗨', targets: [] }) });
+  assert.equal(seenOptions, undefined);
+  await callApi(async (_text, options) => {
+    seenOptions = options;
+    return { ok: true };
+  }, { body: JSON.stringify({ text: '嗨' }) });
+  assert.equal(seenOptions, undefined);
 });
 
 test('主动群聊接口：前缀剥不剥都认；方法、正文、JSON 错误都显式报', async () => {

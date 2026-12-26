@@ -6,7 +6,8 @@
  *    走同一个入口：同一份人设、memory.json、日记和气泡），再把它的回复发回 QQ。
  *    不经过 DSH 会话，不占小鲸的上下文，也不用等小鲸转发。
  * 2) 发：sendProactive(text) 给已认领的主人发主动私聊；sendGroupProactive(text) 给已认领的
- *    三人小群发主动消息，句首 @小鲸 转成 QQ 真 mention（漏写兜底补，并单独计数）。
+ *    三人小群发主动消息，句首 @小鲸 / @主人 转成 QQ 真 mention（两个都写就两个都 @；
+ *    一个都没写时按调用方给的目标兜底，默认仍是 @小鲸，并单独计数）。
  *    供 agent 在会话/定时任务里调用，让桌宠能主动找人。受 QQ 平台主动消息频控约束。
  *
  * 多 bot 群聊规则（这一层以前长在 dsh-pet-link 里，现在独立成家）：
@@ -40,6 +41,11 @@ function selfAtPeerPattern(name) {
   return new RegExp(`^\\s*(?:\\*\\*|__)?\\s*[@＠]\\s*${escapeRegExp(name)}\\s*(?:\\*\\*|__)?(?=\\s|[，,、：:！!？?。.~～\\-—]|$)`, 'u');
 }
 
+/** 群主动消息句首可连着写多枚 @，所以「和 / 及 / &」也算名字后的连接边界。 */
+function groupMentionPattern(name) {
+  return new RegExp(`^\\s*(?:\\*\\*|__)?\\s*[@＠]\\s*${escapeRegExp(name)}\\s*(?:\\*\\*|__)?(?=\\s|[，,、：:！!？?。.~～\\-—和及&]|$)`, 'u');
+}
+
 /** 伙伴机器人在群里的消息 → 桌宠看到的话（带来源和「@ 你」上下文，方便它自己决定回 @）。 */
 export function formatPeerInput(peer, text) {
   const name = peer?.name || '另一个机器人';
@@ -63,6 +69,90 @@ export function formatPeerReply(peer, reply) {
   const body = raw.slice(match[0].length).trim();
   const gap = /^[，,、：:！!？?。.~～\-—]/u.test(body) ? '' : ' ';
   return { text: body ? `${mention}${gap}${body}` : mention, selfAt: true };
+}
+
+const OWNER_MENTION_NAME = '主人';
+
+/**
+ * 主动群消息的收件人：大肥鱼自己在正文开头写 @小鲸、@主人（可只写一个，也可两个都写），
+ * 每个都转成 QQ 真 mention；字面 @ 被吃掉，不重复显示。支持全角 @、加粗、两枚 @ 之间用
+ * 空格/顿号/逗号/「和」连接；只在句首生效，句中提到名字不会 ping 人。
+ *
+ * 她一个都没写时，才按 options.targets（由 dsh-pet-link 按她选的投递标记传来）兜底；
+ * 老调用不传 targets 时仍默认补 @小鲸，保持 1.0.1 的行为。ownerMentionId 必须是主人在
+ * 大肥鱼这个机器人视角下的群 member_openid（即 state.groupOwnerSenderId）。
+ */
+export function formatGroupProactiveReply(peer, reply, options = {}) {
+  const raw = String(reply ?? '').trim();
+  const name = typeof peer?.name === 'string' ? peer.name.trim() : '';
+  const peerMentionId = typeof peer?.mentionId === 'string' ? peer.mentionId.trim() : '';
+  if (!name || !peerMentionId) throw new Error('qq-bots: formatGroupProactiveReply 需要 peer.name 和 peer.mentionId');
+  const ownerMentionId = typeof options?.ownerMentionId === 'string' ? options.ownerMentionId.trim() : '';
+  if (groupMentionPattern(OWNER_MENTION_NAME).test(raw) && !ownerMentionId) {
+    throw new Error('qq-bots: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
+  }
+  const targets = [{ key: 'peer', name, id: peerMentionId }];
+  if (ownerMentionId) targets.push({ key: 'owner', name: OWNER_MENTION_NAME, id: ownerMentionId });
+
+  // 只吃句首连续的已知 @；顺序随她写。两枚 @ 之间的连接标点只有后面真跟着下一枚时才吞掉，
+  // 所以「@小鲸，你好」仍保留逗号（与 formatPeerReply 一致）。
+  const hits = [];
+  let rest = raw;
+  while (true) {
+    const remaining = targets
+      .filter((target) => !hits.some((hit) => hit.key === target.key))
+      .sort((a, b) => b.name.length - a.name.length);
+    let matched = null;
+    for (const target of remaining) {
+      const m = rest.match(groupMentionPattern(target.name));
+      if (m) {
+        matched = { target, length: m[0].length };
+        break;
+      }
+    }
+    if (!matched) break;
+    hits.push({ key: matched.target.key, id: matched.target.id, name: matched.target.name });
+    rest = rest.slice(matched.length);
+    const sep = rest.match(/^\s*[、,，和及&]\s*/u);
+    if (sep) {
+      const after = rest.slice(sep[0].length);
+      const nextIsKnownMention = targets.some(
+        (target) => !hits.some((hit) => hit.key === target.key) && groupMentionPattern(target.name).test(after),
+      );
+      if (nextIsKnownMention) rest = after;
+    }
+  }
+
+  let emitted = hits;
+  let fallback = false;
+  let tail = rest;
+  if (hits.length === 0) {
+    const requested = Array.isArray(options?.targets)
+      ? [...new Set(options.targets.filter((key) => key === 'peer' || key === 'owner'))]
+      : [];
+    const keys = requested.length ? requested : ['peer'];
+    if (keys.includes('owner') && !ownerMentionId) {
+      throw new Error('qq-bots: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
+    }
+    emitted = keys.map((key) => {
+      const target = targets.find((candidate) => candidate.key === key);
+      return { key: target.key, id: target.id, name: target.name };
+    });
+    fallback = true;
+    tail = raw;
+  }
+
+  const tags = emitted.map((hit) => `<qqbot-at-user id="${hit.id}" />`).join(' ');
+  const body = tail.replace(/^\s+/u, '');
+  const gap = body && !/^[，,、：:！!？?。.~～\-—]/u.test(body) ? ' ' : '';
+  const mentioned = { peer: emitted.some((hit) => hit.key === 'peer'), owner: emitted.some((hit) => hit.key === 'owner') };
+  return {
+    text: hits.length === 0 && !body ? `${tags} ` : `${tags}${gap}${body}`,
+    // selfAt 沿用旧含义：@小鲸 是她自己写的（两个都写时也为 true）；有没有兜底另看 fallback。
+    selfAt: hits.some((hit) => hit.key === 'peer'),
+    fallback,
+    mentioned,
+  };
 }
 
 /**
@@ -152,7 +242,7 @@ function freshState(appId) {
     lastGroupProactiveErrorAt: null,
     lastError: null,
     lastErrorAt: null,
-    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
+    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
   };
 }
 
@@ -160,7 +250,7 @@ function loadState(appId) {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     if (raw && raw.version === 1 && raw.botAppId === appId) {
-      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, ...(raw.counts || {}) };
+      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, ...(raw.counts || {}) };
       return { ...freshState(appId), ...raw };
     }
   } catch {
@@ -556,10 +646,11 @@ export function installQqBridge(ctx, { callPet }) {
     }
   }
 
-  // ── 主动群聊：大肥鱼的 QQ 机器人 → 已认领的三人小群（句首 @小鲸） ─────────
-  // 大肥鱼自己写 @小鲸 就采用她的（groupProactiveSelfAt）；忘了才兜底补 mention
-  // （groupProactiveFallbackAt），兜底不是沉默的，状态里看得见她又忘了。
-  async function sendGroupProactive(text) {
+  // ── 主动群聊：大肥鱼的 QQ 机器人 → 已认领的三人小群（句首 @小鲸 / @主人 / 两个都 @） ──
+  // 大肥鱼自己写了几个就采用几个：@小鲸 单独计 groupProactiveSelfAt，带 @主人 计
+  // groupProactiveOwnerAt，两个都写再计 groupProactiveBothAt；一个都没写才走兜底
+  // （groupProactiveFallbackAt），兜底不是沉默的，状态里看得见。
+  async function sendGroupProactive(text, options = {}) {
     const raw = String(text ?? '').trim();
     if (!raw) throw new Error('大肥鱼 QQ 群主动消息：内容不能为空');
     if (stopped) throw new Error('大肥鱼 QQ 桥已停止');
@@ -572,24 +663,31 @@ export function installQqBridge(ctx, { callPet }) {
       const peer = (config?.allowedBotPeers || []).find((candidate) => candidate.name === '小鲸')
         || (config?.allowedBotPeers || [])[0];
       if (!peer) throw new Error('没有配置白名单伙伴小鲸，群主动消息不知道要 @ 谁');
-      const out = formatPeerReply(peer, raw);
-      if (Array.from(out.text).length > 2000) throw new Error('加 @小鲸 后超过 2000 字');
+      const out = formatGroupProactiveReply(peer, raw, {
+        ownerMentionId: typeof state.groupOwnerSenderId === 'string' ? state.groupOwnerSenderId : '',
+        targets: options?.targets,
+      });
+      if (Array.from(out.text).length > 2000) throw new Error('加 @ 后的 Markdown 超过 2000 字');
       // 必须走 msg_type=2 Markdown：QQ 只在 Markdown 里把 mention 标签渲染成真 @。
       // 之前用 sendText（msg_type=0 纯文本）导致群里原样显示 <qqbot-at-user …/>，小鲸被叫不醒。
       // 不带 msgId → SDK 的 send() 走主动消息；目标是已认领群的 group_openid。
       const result = await bot.send(buildGroupProactiveRequest(state.groupOpenid, out.text));
       state.counts.proactiveGroup += 1;
       if (out.selfAt) state.counts.groupProactiveSelfAt += 1;
-      else state.counts.groupProactiveFallbackAt += 1;
+      if (out.mentioned.owner) state.counts.groupProactiveOwnerAt += 1;
+      if (out.mentioned.peer && out.mentioned.owner) state.counts.groupProactiveBothAt += 1;
+      if (out.fallback) state.counts.groupProactiveFallbackAt += 1;
       state.lastGroupProactiveAt = new Date().toISOString();
       state.lastGroupProactiveError = null;
       persist();
-      note(`group proactive sent (${Array.from(raw).length} chars, selfAt=${out.selfAt})`);
+      note(`group proactive sent (${Array.from(raw).length} chars, mentioned=${out.mentioned.peer ? 'peer' : ''}${out.mentioned.owner ? '+owner' : ''}${out.fallback ? ' fallback' : ''})`);
       return {
         ok: true,
         messageId: result?.id ?? result?.message?.id ?? result?.messageId ?? '',
         chars: Array.from(raw).length,
         selfAt: out.selfAt,
+        mentioned: out.mentioned,
+        fallback: out.fallback,
         sent: out.text,
       };
     } catch (error) {

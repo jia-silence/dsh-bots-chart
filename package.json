@@ -1,6 +1,6 @@
 {
   "name": "dsh-qq-bots",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "多 QQ 机器人聊天：把桌宠的 QQ 机器人通道从 dsh-pet-link 拆出来独立成家，管私聊/群 @ 收发、主动群聊真 @、伙伴 bot 白名单和防循环。",
   "type": "module",
   "main": "index.js",

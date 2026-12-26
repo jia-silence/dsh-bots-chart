@@ -1,10 +1,11 @@
 /**
  * dsh-qq-bots · 内部主动群聊接口（只挂在本机 DSH webServer 的认证路由后）。
  *
- *   POST /dsh-qq-bots/api/group-proactive   body: { "text": "…" }
+ *   POST /dsh-qq-bots/api/group-proactive   body: { "text": "…", "targets"?: ["peer"|"owner", …] }
  *
  * 给同进程的 dsh-pet-link 主动敲门用：大肥鱼想找小鲸时，从「投进 DSH 会话」
- * 改成「用她自己的 QQ 机器人发到三人小群并 @小鲸」。路由本身不做鉴权，
+ * 改成「用她自己的 QQ 机器人发到三人小群并 @小鲸 / @主人 / 两个都 @」。targets 只在她
+ * 正文里一个 @ 都没写时作兜底，老调用不带 targets 仍默认 @小鲸。路由本身不做鉴权，
  * 依赖宿主 webServer 的登录 cookie；不返回也不接收任何凭据。
  */
 
@@ -58,7 +59,7 @@ function readBody(req) {
 }
 
 /**
- * @param {{ sendToGroup: (text: string) => Promise<object> }} deps
+ * @param {{ sendToGroup: (text: string, options?: { targets?: string[] }) => Promise<object> }} deps
  * @returns {(req: any, res: any) => Promise<void>}
  */
 export function createProactiveHandler({ sendToGroup }) {
@@ -87,9 +88,13 @@ export function createProactiveHandler({ sendToGroup }) {
       }
       const text = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!text) return sendJson(res, 400, { ok: false, error: '缺少 text' });
+      // 只在校验后把 peer/owner 集合透传给桥；不合法/缺省时交给桥走旧的 @小鲸 默认。
+      const targets = Array.isArray(payload.targets)
+        ? [...new Set(payload.targets.filter((key) => key === 'peer' || key === 'owner'))]
+        : [];
       if (typeof sendToGroup !== 'function') return sendJson(res, 503, { ok: false, error: '大肥鱼 QQ 桥未启用' });
       try {
-        const result = await sendToGroup(text);
+        const result = await sendToGroup(text, targets.length ? { targets } : undefined);
         return sendJson(res, 200, { ok: true, ...(result && typeof result === 'object' ? result : {}) });
       } catch (err) {
         return sendJson(res, 502, { ok: false, error: String(err?.message ?? err).slice(0, 400) });

@@ -1,6 +1,6 @@
 # dsh-qq-bots
 
-[English](README.en.md) · 当前版本 1.0.1
+[English](README.en.md) · 当前版本 1.1.0
 
 ## 功能简介
 
@@ -8,7 +8,7 @@
 
 - **私聊与群聊**：通过 `@tencent-connect/qqbot-nodejs` 连接 QQ 官方机器人网关；私聊只认领第一个给机器人发消息的人，群聊只处理 @ 了机器人的消息。
 - **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`pet_qq_send` 工具支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 主动发到已认领的小群。
-- **主动群聊真 @**：主动群发走 `msg_type=2` Markdown，句首的 `@小鲸` 会被 QQ 渲染成真 mention 并唤醒对方；伙伴漏写时兜底补上，两类计数分开记。插件另在本机认证路由后提供 `POST /dsh-qq-bots/api/group-proactive`，供同进程的 `dsh-pet-link` 敲门使用。
+- **主动群聊真 @**：主动群发走 `msg_type=2` Markdown，句首的 `@小鲸`、`@主人` 会各自被 QQ 渲染成真 mention——可以只写一个，也可以两个都写（如 `@小鲸 @主人 晚上好`）；一个都没写时才按请求里的 `targets`（缺省仍为小鲸）兜底。`selfAt` 仍专指大肥鱼自己写了 `@小鲸`，另记 `groupProactiveOwnerAt` / `groupProactiveBothAt` / `groupProactiveFallbackAt`。插件在本机认证路由后提供 `POST /dsh-qq-bots/api/group-proactive`（`{text, targets?}`），供同进程的 `dsh-pet-link` 敲门使用。
 - **多 bot @**：允许名单里的伙伴 bot 在群里 @ 本机器人；回复时把句首的 `@昵称` 转成真正的 QQ mention，伙伴漏写时兜底补上，普通回复和代码块不误转，避免两个 bot 互相刷屏。
 - **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 5.14.1 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。版本升级会覆盖，需要重新打。
 

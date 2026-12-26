@@ -226,7 +226,7 @@ function readStateSummary() {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     const c = raw?.counts || {};
-    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
+    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveSelfAt', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
     return {
       connected: raw?.connected === true,
       lastReadyAt: typeof raw?.lastReadyAt === 'string' ? raw.lastReadyAt : '',
@@ -278,7 +278,7 @@ function installProactiveApi(ctx, qqBridge) {
       const webServer = sub.get('webServer');
       if (!webServer || typeof webServer.register !== 'function') return undefined;
       const handler = createProactiveHandler({
-        sendToGroup: (text) => qqBridge.sendGroupProactive(text),
+        sendToGroup: (text, options) => qqBridge.sendGroupProactive(text, options),
       });
       return registerProactiveRoute(webServer, handler) ?? undefined;
     }, 'qq-bots: 主动群聊接口');
@@ -293,15 +293,15 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'pet_qq_send',
     description:
-      '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，句首的 @小鲸 会转成真的 QQ 提醒（她忘了写也会兜底补上并计数）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。',
+      '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，句首的 @小鲸 / @主人 会各自转成真的 QQ 提醒（只写一个就只 @ 一个，两个都写就两个都 @；一个都没写时兜底 @小鲸并计数）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        text: { type: 'string', description: '直接以 QQ 发出的文字，1–2000 字；发群聊时句首写 @小鲸 让她自己 @，漏写由桥兜底。与 prompt 二选一。' },
+        text: { type: 'string', description: '直接以 QQ 发出的文字，1–2000 字；发群聊时句首写 @小鲸、@主人（可只写一个或两个都写）让她自己 @，漏写由桥兜底。与 prompt 二选一。' },
         prompt: { type: 'string', description: '交给大肥鱼回答的提示，1–2000 字；它的回答会发到 QQ。与 text 二选一。' },
         pet: { type: 'string', description: '桌宠 id，默认 main（大肥鱼），仅 prompt 模式用。' },
-        target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认）；group=已认领的三人小群，句首会 @小鲸。' },
+        target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认）；group=已认领的三人小群，句首可 @小鲸 / @主人。' },
       },
     },
     output: {
@@ -316,12 +316,18 @@ export function apply(ctx) {
           messageId: { type: 'string' },
           target: { type: 'string' },
           selfAt: { type: 'boolean' },
+          mentioned: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { peer: { type: 'boolean' }, owner: { type: 'boolean' } },
+          },
+          fallback: { type: 'boolean' },
         },
         required: ['ok', 'mode', 'sent', 'reply', 'messageId', 'target', 'selfAt'],
       },
       render: textRenderer((v) =>
         [
-          `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? (v.selfAt ? '；@小鲸 是她自己写的' : '；她忘了写 @小鲸，桥兜底补的') : ''}）：${v.sent}`,
+          `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? (v.fallback ? '；正文没写 @，桥按目标兜底补的' : `；真 @ 了${v.mentioned?.peer ? '小鲸' : ''}${v.mentioned?.peer && v.mentioned?.owner ? '和' : ''}${v.mentioned?.owner ? '主人' : ''}`) : ''}）：${v.sent}`,
           v.messageId ? `messageId：${v.messageId}` : '平台没回 messageId',
         ].join('\n'),
       ),
@@ -365,6 +371,8 @@ export function apply(ctx) {
         messageId: typeof res?.messageId === 'string' ? res.messageId : '',
         target,
         selfAt: res?.selfAt === true,
+        mentioned: res?.mentioned && typeof res.mentioned === 'object' ? res.mentioned : { peer: res?.selfAt === true, owner: false },
+        fallback: res?.fallback === true,
       };
     },
   });

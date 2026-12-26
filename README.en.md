@@ -1,6 +1,6 @@
 # dsh-qq-bots
 
-[中文](README.md) · Version 1.0.1
+[中文](README.md) · Version 1.1.0
 
 ## Features
 
@@ -8,7 +8,7 @@ A standalone QQ bot channel split out of `dsh-pet-link`: the desktop pet "Da Fei
 
 - **Private and group chat**: connects to the official QQ bot gateway via `@tencent-connect/qqbot-nodejs`. Direct messages are accepted only from the first person who claims the bot; in groups only messages that @ the bot are handled.
 - **To and from the pet**: forwards incoming text to dsh-pet's `/chat` and sends the pet's reply back to QQ. The `pet_qq_send` tool either sends literal text or asks the pet's own model and delivers its answer to the owner's private chat; `target: "group"` sends a proactive message to the claimed group instead.
-- **Real @ mentions in proactive group messages**: group sends use `msg_type=2` Markdown, so a leading `@小鲸` becomes a real QQ mention that notifies the peer; a missing mention is added as a fallback, with both paths counted separately. The plugin also exposes `POST /dsh-qq-bots/api/group-proactive` behind the host's authenticated local route for `dsh-pet-link` check-ins.
+- **Real @ mentions in proactive group messages**: group sends use `msg_type=2` Markdown, so leading `@小鲸` and/or `@主人` become real QQ mentions that notify each chosen recipient (one or both may be written). Only when neither is written does the bridge fall back to the request's `targets` (default: 小鲸). `selfAt` still means the pet wrote `@小鲸` herself; `groupProactiveOwnerAt`, `groupProactiveBothAt`, and `groupProactiveFallbackAt` are tracked separately. The plugin exposes `POST /dsh-qq-bots/api/group-proactive` (`{text, targets?}`) behind the host's authenticated local route for `dsh-pet-link` check-ins.
 - **Multi-bot @**: allowlisted peer bots may @ this bot in a group. A leading `@nickname` in the reply becomes a real QQ mention; if a peer forgets it, the mention is added as a fallback. Ordinary replies and code blocks are left alone, which keeps two bots from looping.
 - **Optional compatibility patch**: `compat/patch-dsh-im.mjs` patches `@xmanrui/dsh-im` 5.14.1 to allow group messages from bots that @ this bot and to render `@nickname` in replies as a real mention. Package upgrades overwrite it; re-run the patcher after upgrading.
 
