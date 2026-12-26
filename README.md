@@ -1,16 +1,16 @@
 # dsh-bots-chart
 
-[English](README.en.md) · 当前版本 1.3.0
+[English](README.en.md) · 当前版本 2.0.0 · [更新记录](CHANGELOG.md)
 
 ## 功能简介
 
 多机器人聊天桥（原名 `dsh-qq-bots`，当前首发支持 QQ）：让桌宠「大肥鱼」用自己的 QQ 官方机器人账号收发消息，不和桌宠桥接混在一起。
 
 - **私聊与群聊**：通过 `@tencent-connect/qqbot-nodejs` 连接 QQ 官方机器人网关；私聊只认领第一个给机器人发消息的人，群聊只处理 @ 了机器人的消息。
-- **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`bots_chart_send` 工具（旧名 `pet_qq_send`）支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 主动发到已认领的小群。
-- **主动群聊真 @**：主动群发走 `msg_type=2` Markdown，句首的 `@小鲸`、`@主人` 会各自被 QQ 渲染成真 mention——可以只写一个，也可以两个都写（如 `@小鲸 @主人 晚上好`）；一个都没写时才按请求里的 `targets`（缺省仍为小鲸）兜底。`selfAt` 仍专指大肥鱼自己写了 `@小鲸`，另记 `groupProactiveOwnerAt` / `groupProactiveBothAt` / `groupProactiveFallbackAt`。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{text, targets?}`），供同进程的 `dsh-pet-harness`（原 `dsh-pet-link`）敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 继续作为兼容别名。
-- **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件留一条回执：时间、请求的收件人、实际 @ 了谁、正文自带 @ 还是桥兜底、平台返回的 messageId。只保留最近 5 条（旧→新）；按本地日期单独统计今日私聊/群聊条数、群聊里含 @小鲸/@主人的条数及兜底条数，过了当地零点自动换新一天，历史累计计数不受影响。用 `bots_chart_status`（旧名 `qq_bots_status`）查看；不新增网络请求、不改消息发送逻辑，回执不含凭据。
-- **多 bot @**：允许名单里的伙伴 bot 在群里 @ 本机器人；回复时把句首的 `@昵称` 转成真正的 QQ mention，伙伴漏写时兜底补上，普通回复和代码块不误转，避免两个 bot 互相刷屏。
+- **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`bots_chart_send` 工具（旧名 `pet_qq_send`）支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 加必填的 `targets` 主动发到已认领的小群。
+- **主动群聊真 @：结构化收件人是唯一真相（2.0）**：发群主动消息必须给 `targets`——`["peer"]` 叫小鲸、`["owner"]` 叫主人、`["peer","owner"]` 两个都叫（重复项去重，真 @ 顺序固定先小鲸后主人）；缺省、空数组或含其他值直接报错，不再默认补 @小鲸。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，直接写想说的话，不自己写 @。为兼容升级前留下的旧格式，句首的 `@小鲸` / `@主人` 称呼只作为装饰被剥掉，绝不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝，防止绕过收件人定向。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{"text":"晚上好","targets":["owner"]}`），供同进程的 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 仍是兼容别名，但同样要求 `targets`。工具返回 `targets` 与桥实际生成的 `mentioned`，不再有旧版 `selfAt` / `fallback`。
+- **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件留一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（新群聊 `targets` 表示桥统一按收件人生成；私聊 `private`）、平台返回的 messageId。旧状态里 1.3.x 的历史回执仍能读，缺 `source` 的按 `fallback`（桥按目标兜底）或 `handwritten`（正文自己写的 @）标出来源，原始 `requested` 不改写。只保留最近 5 条（旧→新）；按本地日期单独统计今日私聊/群聊条数、群聊里含 @小鲸/@主人的条数，过了当地零点自动换新一天，历史累计计数不受影响。新群发累计记 `groupProactiveTargeted`，旧字段 `groupProactiveSelfAt` / `groupProactiveFallbackAt` 保留但不再增长。用 `bots_chart_status`（旧名 `qq_bots_status`）查看；回执不含凭据。
+- **多 bot @（仅普通群回复）**：允许名单里的伙伴 bot 在群里 @ 本机器人；桌宠回复它们时，句首的 `@昵称` 转成真正的 QQ mention，伙伴漏写时兜底补上，普通回复和代码块不误转，避免两个 bot 互相刷屏。这条旧路径只用于被动回复伙伴 bot，与上面的主动群发收件人协议互不影响。
 - **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 5.14.1 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。版本升级会覆盖，需要重新打。
 - **工具改名与沿用旧名的地方**：主工具名是 `bots_chart_send`、`bots_chart_status`；旧名 `pet_qq_send`、`qq_bots_status` 保留为已弃用的兼容别名，指向同一份实现。内部模块 `qq-bridge.js`、profile 里已带凭据/认领关系的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量都保持原样，老机器升级不用搬文件或改配置。
 
@@ -18,7 +18,7 @@
 
 **安装**
 
-1. 准备 DSH 桌面端（本版面向 0.3.x）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.0.0 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠）。
+1. 准备 DSH 桌面端（本版面向 0.3.x）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.1.0 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠；3.1.0 起主动敲门正文不再手写 @。搭配旧版 3.0 也能用，桥会剥掉旧称呼后仍按它传来的 `targets` 发，不会误路由）。
 2. 克隆并安装依赖：
 
    ```powershell

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { formatPeerInput, formatPeerReply, installQqBridge, proactiveStatus, profileDir } from './qq-bridge.js';
+import { formatPeerInput, formatPeerReply, installQqBridge, normalizeGroupTargets, proactiveStatus, profileDir } from './qq-bridge.js';
 import { createProactiveHandler, registerProactiveRoute, LEGACY_PROACTIVE_ROUTE } from './proactive-api.js';
 
 export { formatPeerInput, formatPeerReply };
@@ -228,7 +228,7 @@ function readStateSummary() {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     const c = raw?.counts || {};
-    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveSelfAt', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
+    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
     const proactive = proactiveStatus(raw);
     return {
       connected: raw?.connected === true,
@@ -324,15 +324,22 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
       name: toolName,
       description:
         (legacy ? `【旧名兼容，已弃用】请优先改用 ${SEND_TOOL}；参数和行为相同。` : '') +
-        '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，句首的 @小鲸 / @主人 会各自转成真的 QQ 提醒（只写一个就只 @ 一个，两个都写就两个都 @；一个都没写时兜底 @小鲸并计数）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。每次成功发送会写一条回执，可用 bots_chart_status 查看。',
+        '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，此时 targets 必填且是收件人的唯一依据：["peer"] 叫小鲸、["owner"] 叫主人、["peer","owner"] 两个都叫；桥按 targets 统一生成真 @，正文只写内容，不用也不该自己写 @（句首旧式 @ 称呼会被清掉，不参与路由）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。每次成功发送会写一条回执，可用 bots_chart_status 查看。',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          text: { type: 'string', description: '直接以 QQ 发出的文字，1–2000 字；发群聊时句首写 @小鲸、@主人（可只写一个或两个都写）让她自己 @，漏写由桥兜底。与 prompt 二选一。' },
+          text: { type: 'string', description: '直接以 QQ 发出的文字，1–2000 字。与 prompt 二选一。' },
           prompt: { type: 'string', description: '交给大肥鱼回答的提示，1–2000 字；它的回答会发到 QQ。与 text 二选一。' },
           pet: { type: 'string', description: '桌宠 id，默认 main（大肥鱼），仅 prompt 模式用。' },
-          target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认）；group=已认领的三人小群，句首可 @小鲸 / @主人。' },
+          target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认，不需要 targets）；group=已认领的三人小群，必须同时给 targets。' },
+          targets: {
+            type: 'array',
+            items: { type: 'string', enum: ['peer', 'owner'] },
+            minItems: 1,
+            uniqueItems: true,
+            description: '仅 target=group 时必填：要 @ 谁，peer=小鲸、owner=主人，可单选或两个都选。这是收件人唯一真相；正文不用写 @。',
+          },
         },
       },
       output: {
@@ -346,19 +353,18 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
             reply: { type: 'string' },
             messageId: { type: 'string' },
             target: { type: 'string' },
-            selfAt: { type: 'boolean' },
+            targets: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
             mentioned: {
               type: 'object',
               additionalProperties: false,
               properties: { peer: { type: 'boolean' }, owner: { type: 'boolean' } },
             },
-            fallback: { type: 'boolean' },
           },
-          required: ['ok', 'mode', 'sent', 'reply', 'messageId', 'target', 'selfAt'],
+          required: ['ok', 'mode', 'sent', 'reply', 'messageId', 'target', 'targets', 'mentioned'],
         },
         render: textRenderer((v) =>
           [
-            `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? (v.fallback ? '；正文没写 @，桥按目标兜底补的' : `；真 @ 了${v.mentioned?.peer ? '小鲸' : ''}${v.mentioned?.peer && v.mentioned?.owner ? '和' : ''}${v.mentioned?.owner ? '主人' : ''}`) : ''}）：${v.sent}`,
+            `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? `；按 targets 真 @ 了${v.mentioned?.peer ? '小鲸' : ''}${v.mentioned?.peer && v.mentioned?.owner ? '和' : ''}${v.mentioned?.owner ? '主人' : ''}` : ''}）：${v.sent}`,
             v.messageId ? `messageId：${v.messageId}` : '平台没回 messageId',
           ].join('\n'),
         ),
@@ -393,7 +399,19 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
         if (target === 'group' && typeof qqBridge.sendGroupProactive !== 'function') {
           throw new Error(`${toolName}: 当前 QQ 桥没有群主动消息能力`);
         }
-        const res = target === 'group' ? await qqBridge.sendGroupProactive(outgoing) : await qqBridge.sendProactive(outgoing);
+        if (target === 'group' && args.targets === undefined) {
+          throw new Error(`${toolName}: target=group 必须给 targets（["peer"] 小鲸、["owner"] 主人，或两个都给）；不再从正文 @ 猜收件人`);
+        }
+        if (target !== 'group' && args.targets !== undefined) {
+          throw new Error(`${toolName}: targets 只用于 target=group；私聊主人不需要它`);
+        }
+        const groupTargets = target === 'group' ? normalizeGroupTargets(args.targets) : null;
+        const res = target === 'group'
+          ? await qqBridge.sendGroupProactive(outgoing, { targets: groupTargets })
+          : await qqBridge.sendProactive(outgoing);
+        const mentioned = target === 'group' && res?.mentioned && typeof res.mentioned === 'object'
+          ? { peer: res.mentioned.peer === true, owner: res.mentioned.owner === true }
+          : { peer: false, owner: true };
         return {
           ok: true,
           mode: prompt ? 'prompt' : 'text',
@@ -401,9 +419,8 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           reply,
           messageId: typeof res?.messageId === 'string' ? res.messageId : '',
           target,
-          selfAt: res?.selfAt === true,
-          mentioned: res?.mentioned && typeof res.mentioned === 'object' ? res.mentioned : { peer: res?.selfAt === true, owner: false },
-          fallback: res?.fallback === true,
+          targets: target === 'group' ? (Array.isArray(res?.targets) ? res.targets : groupTargets) : ['owner'],
+          mentioned,
         };
       },
     });
@@ -415,7 +432,7 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
       name: toolName,
       description:
         (legacy ? `【旧名兼容，已弃用】请优先改用 ${STATUS_TOOL}；行为和返回相同。` : '') +
-        '查看 dsh-bots-chart（多机器人聊天桥，当前支持 QQ）的状态：配置是否就绪、大肥鱼 QQ 桥是否在线、伙伴 bot 白名单、收发计数、今日主动消息计数、最近 5 条主动投递回执（请求收件人、实际 @ 了谁、是否桥兜底、messageId）、最近错误，以及小鲸侧 dsh-im 多 bot 兼容层（放行群内被 @ 的 bot 消息、把 @昵称 转真 mention）是否在位。不返回任何 secret。',
+        '查看 dsh-bots-chart（多机器人聊天桥，当前支持 QQ）的状态：配置是否就绪、大肥鱼 QQ 桥是否在线、伙伴 bot 白名单、收发计数、今日主动消息计数、最近 5 条主动投递回执（结构化 targets、实际 @ 了谁、来源与 messageId；旧协议回执仍可读）、最近错误，以及小鲸侧 dsh-im 多 bot 兼容层（放行群内被 @ 的 bot 消息、把 @昵称 转真 mention）是否在位。不返回任何 secret。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -460,9 +477,10 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
                   requested: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
                   mentioned: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
                   fallback: { type: 'boolean' },
+                  source: { type: 'string', enum: ['targets', 'fallback', 'handwritten', 'private'] },
                   messageId: { type: 'string' },
                 },
-                required: ['at', 'kind', 'requested', 'mentioned', 'fallback', 'messageId'],
+                required: ['at', 'kind', 'requested', 'mentioned', 'fallback', 'source', 'messageId'],
               },
             },
             lastProactiveError: { type: 'string' },
@@ -484,7 +502,7 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           ];
           if (v.counts) lines.push(`累计计数：${v.counts}`);
           const t = v.proactiveToday || { day: '', owner: 0, group: 0, groupMentionedPeer: 0, groupMentionedOwner: 0, groupFallback: 0 };
-          lines.push(`今日主动（${t.day}）：私聊 ${t.owner} 条｜群聊 ${t.group} 条（其中含 @小鲸 ${t.groupMentionedPeer} 条、含 @主人 ${t.groupMentionedOwner} 条；桥兜底 ${t.groupFallback} 条）`);
+          lines.push(`今日主动（${t.day}）：私聊 ${t.owner} 条｜群聊 ${t.group} 条（其中含 @小鲸 ${t.groupMentionedPeer} 条、含 @主人 ${t.groupMentionedOwner} 条；${t.groupFallback ? `旧协议桥兜底 ${t.groupFallback} 条` : '2.0 起全部按 targets 定向'}）`);
           if (!v.proactiveReceipts?.length) {
             lines.push('最近主动回执：（暂无）');
           } else {
@@ -493,8 +511,10 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
               if (r.kind === 'owner') {
                 lines.push(`· ${timeLabel(r.at)}｜私聊主人｜对象：主人｜messageId：${r.messageId || '（平台未返回）'}`);
               } else {
-                const requested = r.requested?.length ? names(r.requested) : '未指定（由正文 @ 决定）';
-                const source = r.fallback ? '桥按目标兜底' : '正文自己写的 @';
+                const requested = r.requested?.length ? names(r.requested) : '未指定（1.3.x 旧协议）';
+                const source = r.source === 'targets'
+                  ? '结构化 targets（桥统一生成真 @）'
+                  : r.fallback ? '旧协议：桥按目标兜底' : '旧协议：正文自己写的 @';
                 lines.push(`· ${timeLabel(r.at)}｜群聊｜请求：${requested}｜实际 @：${names(r.mentioned) || '无'}｜来源：${source}｜messageId：${r.messageId || '（平台未返回）'}`);
               }
             }
