@@ -1,31 +1,32 @@
-# dsh-qq-bots
+# dsh-bots-chart
 
-[English](README.en.md) · 当前版本 1.1.0
+[English](README.en.md) · 当前版本 1.2.0
 
 ## 功能简介
 
-从 `dsh-pet-link` 拆出来的独立 QQ 机器人通道：让桌宠「大肥鱼」用自己的 QQ 官方机器人账号收发消息，不和桌宠桥接混在一起。
+多机器人聊天桥（原名 `dsh-qq-bots`，当前首发支持 QQ）：让桌宠「大肥鱼」用自己的 QQ 官方机器人账号收发消息，不和桌宠桥接混在一起。
 
 - **私聊与群聊**：通过 `@tencent-connect/qqbot-nodejs` 连接 QQ 官方机器人网关；私聊只认领第一个给机器人发消息的人，群聊只处理 @ 了机器人的消息。
 - **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`pet_qq_send` 工具支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 主动发到已认领的小群。
-- **主动群聊真 @**：主动群发走 `msg_type=2` Markdown，句首的 `@小鲸`、`@主人` 会各自被 QQ 渲染成真 mention——可以只写一个，也可以两个都写（如 `@小鲸 @主人 晚上好`）；一个都没写时才按请求里的 `targets`（缺省仍为小鲸）兜底。`selfAt` 仍专指大肥鱼自己写了 `@小鲸`，另记 `groupProactiveOwnerAt` / `groupProactiveBothAt` / `groupProactiveFallbackAt`。插件在本机认证路由后提供 `POST /dsh-qq-bots/api/group-proactive`（`{text, targets?}`），供同进程的 `dsh-pet-link` 敲门使用。
+- **主动群聊真 @**：主动群发走 `msg_type=2` Markdown，句首的 `@小鲸`、`@主人` 会各自被 QQ 渲染成真 mention——可以只写一个，也可以两个都写（如 `@小鲸 @主人 晚上好`）；一个都没写时才按请求里的 `targets`（缺省仍为小鲸）兜底。`selfAt` 仍专指大肥鱼自己写了 `@小鲸`，另记 `groupProactiveOwnerAt` / `groupProactiveBothAt` / `groupProactiveFallbackAt`。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{text, targets?}`），供同进程的 `dsh-pet-harness`（原 `dsh-pet-link`）敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 继续作为兼容别名。
 - **多 bot @**：允许名单里的伙伴 bot 在群里 @ 本机器人；回复时把句首的 `@昵称` 转成真正的 QQ mention，伙伴漏写时兜底补上，普通回复和代码块不误转，避免两个 bot 互相刷屏。
 - **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 5.14.1 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。版本升级会覆盖，需要重新打。
+- **沿用旧名的地方**：工具名 `pet_qq_send`、`qq_bots_status`，内部模块 `qq-bridge.js`，以及 profile 里已带凭据/认领关系的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量都保持原样，老机器升级不用搬文件或改配置。
 
 ## 如何安装和卸载
 
 **安装**
 
-1. 准备 DSH 桌面端（本版面向 0.3.x）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-link` 2.2.0 或更新版本（负责把消息交给桌宠）。
+1. 准备 DSH 桌面端（本版面向 0.3.x）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.0.0 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠）。
 2. 克隆并安装依赖：
 
    ```powershell
-   git clone https://github.com/jia-silence/dsh-qq-bots.git
-   cd dsh-qq-bots
+   git clone https://github.com/jia-silence/dsh-bots-chart.git
+   cd dsh-bots-chart
    npm install
    ```
 
-3. 在 DSH 插件管理里把这个本地目录作为 bundle 安装并启用；手工方式是在 profile 的 `package.json` 的 `dependencies` 里加入 `"dsh-qq-bots": "file:D:/你的路径/dsh-qq-bots"` 并启用该 bundle。
+3. 在 DSH 插件管理里把这个本地目录作为 bundle 安装并启用；手工方式是在 profile 的 `package.json` 的 `dependencies` 里加入 `"dsh-bots-chart": "file:D:/你的路径/dsh-bots-chart"`，并在 `dsh.profile.bundles` 里启用 `dsh-bots-chart`。
 4. 在 `<profile>` 目录（通常是 `%USERPROFILE%\.dsh\profiles\desktop`）新建 `dsh-pet-qq.config.json`，填入 QQ 开放平台机器人的凭据与允许的伙伴 bot。**这个文件含密钥，不要提交到 Git：**
 
    ```json
@@ -40,7 +41,7 @@
    }
    ```
 
-5. 重启 DSH，工具列表里应出现 `pet_qq_send`，状态写入 `<profile>/dsh-pet-qq.state.json`。
+5. 重启 DSH，工具列表里应出现 `pet_qq_send` 和 `qq_bots_status`，状态写入 `<profile>/dsh-pet-qq.state.json`。
 6. 可选（只在同时使用 `@xmanrui/dsh-im` 5.14.1 且需要群内 bot 双向 @ 时）：把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行：
 
    ```powershell
@@ -52,7 +53,7 @@
 
 **卸载**
 
-1. 在 DSH 插件管理里停用并移除 `dsh-qq-bots`（手工安装则从 profile 的依赖与 bundle 列表里去掉），重启 DSH。
+1. 在 DSH 插件管理里停用并移除 `dsh-bots-chart`（手工安装则从 profile 的依赖与 bundle 列表里去掉），重启 DSH。
 2. 删除克隆下来的插件目录。
 3. 按需删除 `<profile>` 下的 `dsh-pet-qq.state.json`、`dsh-pet-qq.config.json`（含密钥，不用时务必清掉）和 `dsh-qq-bots.compat*.json`。
 4. 如果打过 dsh-im 兼容补丁，重新安装同版本 `@xmanrui/dsh-im` 可恢复原文件。

@@ -1,6 +1,6 @@
-# dsh-qq-bots — bundle patch layer
+# dsh-bots-chart — bundle patch layer
 #
-# 把 dsh-qq-bots 声明成 Cordis loader 条目，装进 profile 后随 bundles 一起加载。
+# 把 dsh-bots-chart 声明成 Cordis loader 条目，装进 profile 后随 bundles 一起加载。
 - insert:
-    - id: qq-bots
-      name: 'dsh-qq-bots'
+    - id: bots-chart
+      name: 'dsh-bots-chart'

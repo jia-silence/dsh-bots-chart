@@ -1,7 +1,7 @@
 {
-  "name": "dsh-qq-bots",
-  "version": "1.1.0",
-  "description": "多 QQ 机器人聊天：把桌宠的 QQ 机器人通道从 dsh-pet-link 拆出来独立成家，管私聊/群 @ 收发、主动群聊真 @、伙伴 bot 白名单和防循环。",
+  "name": "dsh-bots-chart",
+  "version": "1.2.0",
+  "description": "多机器人聊天桥（dsh-bots-chart，当前支持 QQ）：让桌宠用自己的 QQ 机器人收发私聊和群 @，支持主动群聊真 @ 小鲸/主人、伙伴 bot 白名单和防循环。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -20,7 +20,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/qq-bots.test.mjs",
+    "test": "node test/bots-chart.test.mjs",
     "patch:dsh-im": "node compat/patch-dsh-im.mjs"
   },
   "dependencies": {
@@ -39,6 +39,7 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "bots-chart",
     "qq",
     "qqbot",
     "multi-bot"

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// dsh-qq-bots · 小鲸侧 dsh-im 多 bot 兼容补丁（适用于 @xmanrui/dsh-im 5.14.1）。
+// dsh-bots-chart · 小鲸侧 dsh-im 多 bot 兼容补丁（适用于 @xmanrui/dsh-im 5.14.1）。
+// 配置、marker 和环境变量沿用旧名（dsh-qq-bots.* / DSH_QQ_BOTS_*），已装好的机器不用迁移。
 //
 // 做两件事：
 //   1) 入站：QQ 群里的 bot 消息只在 @了本 bot 时放行；其它 bot 消息（含私聊）照旧丢弃。

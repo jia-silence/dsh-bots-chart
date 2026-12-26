@@ -1,5 +1,5 @@
 /**
- * dsh-qq-bots — 多 QQ 机器人聊天（从 dsh-pet-link 拆出来的独立插件）。
+ * dsh-bots-chart — 多机器人聊天桥（当前支持 QQ；从 dsh-pet-link 拆出来的独立插件）。
  *
  * 职责只有一件：让一个 QQ 机器人替桌宠收发消息，并处理多 bot 群聊的规矩。
  * - 自己的 QQ 桥：qq-bridge.js（WebSocket 收私聊/群 @，回复走 dsh-pet HTTP /chat）。
@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { formatPeerInput, formatPeerReply, installQqBridge, profileDir } from './qq-bridge.js';
-import { createProactiveHandler, registerProactiveRoute } from './proactive-api.js';
+import { createProactiveHandler, registerProactiveRoute, LEGACY_PROACTIVE_ROUTE } from './proactive-api.js';
 
 export { formatPeerInput, formatPeerReply };
 
@@ -24,7 +24,7 @@ const DEFAULT_PET = 'main';
 const PET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REPLY_TIMEOUT_MS = 180_000;
 
-export const name = 'qq-bots';
+export const name = 'bots-chart';
 export const inject = ['tools'];
 
 const pluginVersion = () => {
@@ -151,7 +151,7 @@ async function getAuthCookie(ctx, origin) {
 
 function petIdOf(raw) {
   const id = raw === undefined || raw === null || raw === '' ? DEFAULT_PET : String(raw).trim();
-  if (!PET_ID_RE.test(id)) throw new Error(`qq-bots: 桌宠 id 不合法：${JSON.stringify(raw)}`);
+  if (!PET_ID_RE.test(id)) throw new Error(`bots-chart: 桌宠 id 不合法：${JSON.stringify(raw)}`);
   return id;
 }
 
@@ -164,7 +164,7 @@ function combineSignals(timeoutMs, extra) {
 /** 调一次桌宠的 HTTP 接口；业务失败（ok:false）与协议失败（非 2xx）都抛错。 */
 async function callPet(ctx, { method, path: apiPath, query, body, timeoutMs = 15_000, signal }) {
   const origin = resolveOrigin(ctx);
-  if (!origin) throw new Error('qq-bots: webServer 服务不可用，拿不到本机端口（当前 profile 没有网页端？）');
+  if (!origin) throw new Error('bots-chart: webServer 服务不可用，拿不到本机端口（当前 profile 没有网页端？）');
   const search = query && Object.keys(query).length > 0 ? `?${new URLSearchParams(query)}` : '';
   const url = `${origin}${ROUTE_PREFIX}${apiPath}${search}`;
   const init = { method, signal: combineSignals(timeoutMs, signal), redirect: 'error' };
@@ -188,17 +188,17 @@ async function callPet(ctx, { method, path: apiPath, query, body, timeoutMs = 15
     try {
       data = JSON.parse(raw);
     } catch {
-      throw new Error(`qq-bots: 应答不是 JSON（HTTP ${res.status}）：${raw.slice(0, 200)}`);
+      throw new Error(`bots-chart: 应答不是 JSON（HTTP ${res.status}）：${raw.slice(0, 200)}`);
     }
   }
   if (data && data.ok === false) {
     const reason = typeof data.reason === 'string' ? data.reason : 'error';
     const message = typeof data.message === 'string' ? data.message : '';
-    throw new Error(`qq-bots: ${reason}${message ? `：${message}` : ''}`);
+    throw new Error(`bots-chart: ${reason}${message ? `：${message}` : ''}`);
   }
-  if (!res.ok) throw new Error(`qq-bots: HTTP ${res.status}：${raw.slice(0, 200)}`);
+  if (!res.ok) throw new Error(`bots-chart: HTTP ${res.status}：${raw.slice(0, 200)}`);
   if (data === null || typeof data !== 'object') {
-    throw new Error(`qq-bots: 应答结构异常（HTTP ${res.status}）：${raw.slice(0, 120)}`);
+    throw new Error(`bots-chart: 应答结构异常（HTTP ${res.status}）：${raw.slice(0, 120)}`);
   }
   return data;
 }
@@ -280,8 +280,21 @@ function installProactiveApi(ctx, qqBridge) {
       const handler = createProactiveHandler({
         sendToGroup: (text, options) => qqBridge.sendGroupProactive(text, options),
       });
-      return registerProactiveRoute(webServer, handler) ?? undefined;
-    }, 'qq-bots: 主动群聊接口');
+      const disposers = [
+        registerProactiveRoute(webServer, handler),
+        registerProactiveRoute(webServer, handler, LEGACY_PROACTIVE_ROUTE),
+      ].filter(Boolean);
+      if (!disposers.length) return undefined;
+      return () => {
+        for (const dispose of disposers) {
+          try {
+            if (typeof dispose === 'function') dispose();
+          } catch {
+            /* 一条路由已失效不挡另一条的清理 */
+          }
+        }
+      };
+    }, 'bots-chart: 主动群聊接口');
   });
 }
 
@@ -381,7 +394,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'qq_bots_status',
     description:
-      '查看 dsh-qq-bots（多 QQ 机器人聊天插件）的状态：配置是否就绪、大肥鱼 QQ 桥是否在线、伙伴 bot 白名单、收发计数、最近错误，以及小鲸侧 dsh-im 多 bot 兼容层（放行群内被 @ 的 bot 消息、把 @昵称 转真 mention）是否在位。不返回任何 secret。',
+      '查看 dsh-bots-chart（多机器人聊天桥，当前支持 QQ）的状态：配置是否就绪、大肥鱼 QQ 桥是否在线、伙伴 bot 白名单、收发计数、最近错误，以及小鲸侧 dsh-im 多 bot 兼容层（放行群内被 @ 的 bot 消息、把 @昵称 转真 mention）是否在位。不返回任何 secret。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -409,7 +422,7 @@ export function apply(ctx) {
       },
       render: (_a, v) => {
         const lines = [
-          `dsh-qq-bots ${v.version}｜配置：${v.configured ? '就绪' : '缺失或未启用'}｜桥：${v.connected ? '在线' : '离线'}｜桌宠：${v.petId}`,
+          `dsh-bots-chart ${v.version}｜配置：${v.configured ? '就绪' : '缺失或未启用'}｜桥：${v.connected ? '在线' : '离线'}｜桌宠：${v.petId}`,
           `伙伴 bot 白名单：${v.allowedPeers.length ? v.allowedPeers.join('、') : '（无）'}`,
         ];
         if (v.counts) lines.push(`计数：${v.counts}`);

@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { buildGroupProactiveRequest, formatGroupProactiveReply, formatPeerInput, formatPeerReply } from '../qq-bridge.js';
-import { createProactiveHandler, PROACTIVE_ROUTE } from '../proactive-api.js';
+import { createProactiveHandler, LEGACY_PROACTIVE_ROUTE, PROACTIVE_ROUTE, registerProactiveRoute } from '../proactive-api.js';
 
 const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'D3990D13DA03965738551ED100504EBE' };
 const MENTION = '<qqbot-at-user id="D3990D13DA03965738551ED100504EBE" />';
@@ -201,6 +201,15 @@ test('主动群聊接口：前缀剥不剥都认；方法、正文、JSON 错误
     body: JSON.stringify({ text: '在吗' }),
   });
   assert.equal(ok.status, 200);
+  for (const url of [
+    '/dsh-bots-chart/api/group-proactive',
+    '/dsh-qq-bots/api/group-proactive',
+    '/dsh-qq-bots',
+    '/dsh-bots-chart',
+  ]) {
+    const prefix = await callApi(async () => ({ ok: true }), { url, body: JSON.stringify({ text: '在吗' }) });
+    assert.equal(prefix.status, url.endsWith('group-proactive') ? 200 : 404, url);
+  }
   assert.equal((await callApi(async () => ({ ok: true }), { method: 'GET', body: '' })).status, 405);
   assert.equal((await callApi(async () => ({ ok: true }), { body: '{}' })).status, 400);
   assert.equal((await callApi(async () => ({ ok: true }), { body: '{oops' })).status, 400);
@@ -214,4 +223,25 @@ test('主动群聊接口：桥报错回 502 + 可读原因，不假装成功', a
   assert.equal(status, 502);
   assert.equal(json.ok, false);
   assert.match(json.error, /quota/);
+});
+
+test('主动群聊接口：新包名注册新路由，同时保留旧前缀兼容别名', () => {
+  assert.equal(PROACTIVE_ROUTE, '/dsh-bots-chart');
+  assert.equal(LEGACY_PROACTIVE_ROUTE, '/dsh-qq-bots');
+  const seen = [];
+  const server = {
+    register(options) {
+      seen.push(options);
+      return () => { seen.push('dispose'); };
+    },
+  };
+  const handler = () => {};
+  const disposeNew = registerProactiveRoute(server, handler);
+  registerProactiveRoute(server, handler, LEGACY_PROACTIVE_ROUTE);
+  assert.deepEqual(seen.map((x) => x.path), ['/dsh-bots-chart', '/dsh-qq-bots']);
+  assert.equal(seen[0].kind, 'prefix');
+  assert.equal(seen[1].kind, 'prefix');
+  assert.equal(typeof disposeNew, 'function');
+  disposeNew();
+  assert.deepEqual(seen, [{ kind: 'prefix', path: '/dsh-bots-chart', handler }, { kind: 'prefix', path: '/dsh-qq-bots', handler }, 'dispose']);
 });

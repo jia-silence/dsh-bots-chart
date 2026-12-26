@@ -1,15 +1,17 @@
 /**
- * dsh-qq-bots · 内部主动群聊接口（只挂在本机 DSH webServer 的认证路由后）。
+ * dsh-bots-chart · 内部主动群聊接口（只挂在本机 DSH webServer 的认证路由后）。
  *
- *   POST /dsh-qq-bots/api/group-proactive   body: { "text": "…", "targets"?: ["peer"|"owner", …] }
+ *   POST /dsh-bots-chart/api/group-proactive   body: { "text": "…", "targets"?: ["peer"|"owner", …] }
+ *   旧前缀 /dsh-qq-bots/api/group-proactive 继续作为兼容别名，只给还没升级的老调用方。
  *
- * 给同进程的 dsh-pet-link 主动敲门用：大肥鱼想找小鲸时，从「投进 DSH 会话」
+ * 给同进程的 dsh-pet-harness（原 dsh-pet-link）主动敲门用：大肥鱼想找小鲸时，从「投进 DSH 会话」
  * 改成「用她自己的 QQ 机器人发到三人小群并 @小鲸 / @主人 / 两个都 @」。targets 只在她
  * 正文里一个 @ 都没写时作兜底，老调用不带 targets 仍默认 @小鲸。路由本身不做鉴权，
  * 依赖宿主 webServer 的登录 cookie；不返回也不接收任何凭据。
  */
 
-export const PROACTIVE_ROUTE = '/dsh-qq-bots';
+export const PROACTIVE_ROUTE = '/dsh-bots-chart';
+export const LEGACY_PROACTIVE_ROUTE = '/dsh-qq-bots';
 const MAX_BODY_BYTES = 16 * 1024;
 
 function sendJson(res, status, data) {
@@ -68,8 +70,16 @@ export function createProactiveHandler({ sendToGroup }) {
       const url = new URL(String(req.url ?? '/'), 'http://127.0.0.1');
       // 前缀路由有的宿主会剥掉前缀、有的不会：两种形态都认。
       let pathname = url.pathname;
-      if (pathname === PROACTIVE_ROUTE) pathname = '/';
-      else if (pathname.startsWith(PROACTIVE_ROUTE + '/')) pathname = pathname.slice(PROACTIVE_ROUTE.length);
+      for (const prefix of [PROACTIVE_ROUTE, LEGACY_PROACTIVE_ROUTE]) {
+        if (pathname === prefix) {
+          pathname = '/';
+          break;
+        }
+        if (pathname.startsWith(prefix + '/')) {
+          pathname = pathname.slice(prefix.length);
+          break;
+        }
+      }
 
       const method = String(req.method ?? 'GET').toUpperCase();
       if (pathname !== '/api/group-proactive') return sendJson(res, 404, { ok: false, error: 'not found' });
@@ -106,7 +116,7 @@ export function createProactiveHandler({ sendToGroup }) {
 }
 
 /** 给宿主用：把 handler 登记到 webServer 前缀下，返回 disposer。 */
-export function registerProactiveRoute(webServer, handler) {
+export function registerProactiveRoute(webServer, handler, path = PROACTIVE_ROUTE) {
   if (!webServer || typeof webServer.register !== 'function') return null;
-  return webServer.register({ kind: 'prefix', path: PROACTIVE_ROUTE, handler });
+  return webServer.register({ kind: 'prefix', path, handler });
 }

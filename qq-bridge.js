@@ -1,5 +1,5 @@
 /**
- * dsh-qq-bots · QQ 机器人桥（一个 QQ 机器人 → 一个 dsh-pet 桌宠，或只做主动消息）。
+ * dsh-bots-chart · QQ 机器人桥（一个 QQ 机器人 → 一个 dsh-pet 桌宠，或只做主动消息）。
  *
  * 两件事：
  * 1) 收：把主人从 QQ 私聊发来的文字交给 dsh-pet 的 POST /chat（和桌面上手动聊天
@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TAG = '[dsh-qq-bots]';
+const TAG = '[dsh-bots-chart]';
 const CHAT_LIMIT = 2000;
 const REPLY_TIMEOUT_MS = 180_000;
 // QQ 群里小鲸的消息在喂给大肥鱼前加上来源标记；人设里的【QQ 群】规矩认这个前缀。
@@ -62,7 +62,7 @@ export function formatPeerReply(peer, reply) {
   const raw = String(reply ?? '').trim();
   const name = typeof peer?.name === 'string' ? peer.name.trim() : '';
   const mentionId = typeof peer?.mentionId === 'string' ? peer.mentionId.trim() : '';
-  if (!name || !mentionId) throw new Error('qq-bots: formatPeerReply 需要 peer.name 和 peer.mentionId');
+  if (!name || !mentionId) throw new Error('bots-chart: formatPeerReply 需要 peer.name 和 peer.mentionId');
   const match = raw.match(selfAtPeerPattern(name));
   const mention = `<qqbot-at-user id="${mentionId}" />`;
   if (!match) return { text: `${mention} ${raw}`, selfAt: false };
@@ -86,10 +86,10 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
   const raw = String(reply ?? '').trim();
   const name = typeof peer?.name === 'string' ? peer.name.trim() : '';
   const peerMentionId = typeof peer?.mentionId === 'string' ? peer.mentionId.trim() : '';
-  if (!name || !peerMentionId) throw new Error('qq-bots: formatGroupProactiveReply 需要 peer.name 和 peer.mentionId');
+  if (!name || !peerMentionId) throw new Error('bots-chart: formatGroupProactiveReply 需要 peer.name 和 peer.mentionId');
   const ownerMentionId = typeof options?.ownerMentionId === 'string' ? options.ownerMentionId.trim() : '';
   if (groupMentionPattern(OWNER_MENTION_NAME).test(raw) && !ownerMentionId) {
-    throw new Error('qq-bots: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
+    throw new Error('bots-chart: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
   }
   const targets = [{ key: 'peer', name, id: peerMentionId }];
   if (ownerMentionId) targets.push({ key: 'owner', name: OWNER_MENTION_NAME, id: ownerMentionId });
@@ -132,7 +132,7 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
       : [];
     const keys = requested.length ? requested : ['peer'];
     if (keys.includes('owner') && !ownerMentionId) {
-      throw new Error('qq-bots: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
+      throw new Error('bots-chart: 还不知道主人在这个群里的 member_openid，不能把 @主人 转成真 mention');
     }
     emitted = keys.map((key) => {
       const target = targets.find((candidate) => candidate.key === key);
@@ -163,7 +163,7 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
  */
 export function buildGroupProactiveRequest(groupOpenid, markdown) {
   const targetId = typeof groupOpenid === 'string' ? groupOpenid.trim() : '';
-  if (!targetId) throw new Error('qq-bots: buildGroupProactiveRequest 需要 groupOpenid');
+  if (!targetId) throw new Error('bots-chart: buildGroupProactiveRequest 需要 groupOpenid');
   return {
     target: { scope: 'group', targetId },
     msgType: 2,
@@ -174,16 +174,18 @@ export function buildGroupProactiveRequest(groupOpenid, markdown) {
 /**
  * 状态文件放在 DSH profile 目录（默认 <home>/.dsh/profiles/desktop），
  * 这样升级/换 D 盘时认领关系还在，也不依赖宿主进程里有没有 DSH_PROFILE_DIR。
- * 来源优先级：DSH_QQ_BOTS_PROFILE_DIR（测试用）→ DSH_PROFILE_DIR →
- * 从安装位置 <profile>/node_modules/dsh-qq-bots/ 推 → $DSH_HOME/profiles/desktop → 临时目录。
+ * 来源优先级：DSH_BOTS_CHART_PROFILE_DIR / 旧名 DSH_QQ_BOTS_PROFILE_DIR（测试用）→ DSH_PROFILE_DIR →
+ * 从安装位置 <profile>/node_modules/dsh-bots-chart/ 推 → $DSH_HOME/profiles/desktop → 临时目录。
  */
 export function profileDir() {
+  if (process.env.DSH_BOTS_CHART_PROFILE_DIR) return process.env.DSH_BOTS_CHART_PROFILE_DIR;
   if (process.env.DSH_QQ_BOTS_PROFILE_DIR) return process.env.DSH_QQ_BOTS_PROFILE_DIR;
   if (process.env.DSH_PROFILE_DIR) return process.env.DSH_PROFILE_DIR;
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const candidate = path.resolve(here, '..', '..');
-    if (path.basename(here) === 'dsh-qq-bots' && fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
+    const dirName = path.basename(here);
+    if ((dirName === 'dsh-bots-chart' || dirName === 'dsh-qq-bots') && fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
   } catch {
     /* ignore */
   }
@@ -194,7 +196,7 @@ export function profileDir() {
   } catch {
     /* ignore */
   }
-  return path.join(os.tmpdir(), 'dsh-qq-bots-state');
+  return path.join(os.tmpdir(), 'dsh-bots-chart-state');
 }
 
 const configFile = () => path.join(profileDir(), 'dsh-pet-qq.config.json');
