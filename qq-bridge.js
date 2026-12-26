@@ -155,6 +155,84 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
   };
 }
 
+// ── 主动消息回执：最近成功的投递 + 今日计数（只写本地状态，不含 secret） ──────
+
+export const PROACTIVE_RECEIPT_LIMIT = 5;
+const RECEIPT_TARGETS = ['peer', 'owner'];
+const orderedTargets = (raw) => RECEIPT_TARGETS.filter((key) => Array.isArray(raw) && raw.includes(key));
+const emptyDaily = (day) => ({ day, owner: 0, group: 0, groupMentionedPeer: 0, groupMentionedOwner: 0, groupFallback: 0 });
+
+/** 用机器本地时区取日期键；今日计数按本地零点换日，不依赖 UTC。 */
+export function localDayKey(at = new Date()) {
+  const d = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(d.getTime())) throw new Error('bots-chart: localDayKey 收到无效时间');
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * 一条主动投递回执。requested 是调用方请求的收件人（空数组 = 没指定，由正文 @ 决定）；
+ * mentioned 是实际送达时真 @ 了谁；fallback=true 表示正文没写 @、由桥按请求兜底补的。
+ */
+export function buildProactiveReceipt({ kind = 'group', requestedTargets, mentioned, fallback = false, messageId = '', at = new Date() } = {}) {
+  const when = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(when.getTime())) throw new Error('bots-chart: buildProactiveReceipt 收到无效时间');
+  if (kind !== 'group' && kind !== 'owner') throw new Error('bots-chart: 回执 kind 只能是 group 或 owner');
+  const base = { at: when.toISOString(), day: localDayKey(when), messageId: String(messageId ?? '').slice(0, 256) };
+  if (kind === 'owner') {
+    return { ...base, kind, requested: ['owner'], mentioned: ['owner'], fallback: false };
+  }
+  const actual = Array.isArray(mentioned)
+    ? orderedTargets(mentioned)
+    : orderedTargets(RECEIPT_TARGETS.filter((key) => mentioned?.[key] === true));
+  return { ...base, kind, requested: orderedTargets(requestedTargets), mentioned: actual, fallback: fallback === true };
+}
+
+/** 把回执写进 state：只留最近 5 条，累加当日计数；跨日时自动开新的一天。 */
+export function appendProactiveReceipt(state, receipt) {
+  if (!state || typeof state !== 'object') throw new Error('bots-chart: appendProactiveReceipt 需要 state');
+  if (!receipt || typeof receipt !== 'object') throw new Error('bots-chart: appendProactiveReceipt 需要 receipt');
+  const list = Array.isArray(state.proactiveReceipts) ? state.proactiveReceipts : [];
+  state.proactiveReceipts = [...list, receipt].slice(-PROACTIVE_RECEIPT_LIMIT);
+  const day = typeof receipt.day === 'string' && receipt.day ? receipt.day : localDayKey(new Date(receipt.at));
+  if (!state.proactiveDaily || state.proactiveDaily.day !== day) state.proactiveDaily = emptyDaily(day);
+  const daily = state.proactiveDaily;
+  if (receipt.kind === 'owner') {
+    daily.owner += 1;
+  } else if (receipt.kind === 'group') {
+    daily.group += 1;
+    const actual = Array.isArray(receipt.mentioned) ? receipt.mentioned : [];
+    if (actual.includes('peer')) daily.groupMentionedPeer += 1;
+    if (actual.includes('owner')) daily.groupMentionedOwner += 1;
+    if (receipt.fallback === true) daily.groupFallback += 1;
+  }
+  return state;
+}
+
+/** 给状态工具看的只读摘要：今日计数（按 now 的本地日期）+ 最近回执（旧→新）；旧状态文件缺字段也能读。 */
+export function proactiveStatus(rawState, now = new Date()) {
+  const receipts = (Array.isArray(rawState?.proactiveReceipts) ? rawState.proactiveReceipts : [])
+    .slice(-PROACTIVE_RECEIPT_LIMIT)
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      at: typeof item.at === 'string' ? item.at : '',
+      kind: item.kind === 'group' ? 'group' : 'owner',
+      requested: orderedTargets(item.requested),
+      mentioned: orderedTargets(item.mentioned),
+      fallback: item.fallback === true,
+      messageId: typeof item.messageId === 'string' ? item.messageId : '',
+    }));
+  const today = emptyDaily(localDayKey(now));
+  const rawToday = rawState?.proactiveDaily;
+  if (rawToday && rawToday.day === today.day) {
+    for (const key of ['owner', 'group', 'groupMentionedPeer', 'groupMentionedOwner', 'groupFallback']) {
+      const n = Number(rawToday[key]);
+      today[key] = Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+    }
+  }
+  return { today, receipts };
+}
+
 /**
  * 主动群消息的请求体。必须是 msg_type=2 的 Markdown：QQ 只在 Markdown 消息里
  * 把 <qqbot-at-user id="…" /> 渲染成真 @；如果走 sendText（纯文本 msg_type=0），
@@ -242,6 +320,8 @@ function freshState(appId) {
     lastGroupProactiveAt: null,
     lastGroupProactiveError: null,
     lastGroupProactiveErrorAt: null,
+    proactiveReceipts: [],
+    proactiveDaily: null,
     lastError: null,
     lastErrorAt: null,
     counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveSelfAt: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
@@ -629,13 +709,16 @@ export function installQqBridge(ctx, { callPet }) {
       // 不带 msgId → SDK 走 sendProactiveMessage；目标只认已认领的 owner。
       const result = await bot.sendText({ scope: 'c2c', targetId: state.ownerOpenid }, content);
       state.counts.proactive += 1;
-      state.lastProactiveAt = new Date().toISOString();
+      const sentAt = new Date();
+      const messageId = result?.id ?? result?.message?.id ?? result?.messageId ?? '';
+      state.lastProactiveAt = sentAt.toISOString();
       state.lastProactiveError = null;
+      appendProactiveReceipt(state, buildProactiveReceipt({ kind: 'owner', messageId, at: sentAt }));
       persist();
       note(`proactive sent (${content.length} chars)`);
       return {
         ok: true,
-        messageId: result?.id ?? result?.message?.id ?? result?.messageId ?? '',
+        messageId,
         chars: Array.from(content).length,
       };
     } catch (error) {
@@ -679,13 +762,23 @@ export function installQqBridge(ctx, { callPet }) {
       if (out.mentioned.owner) state.counts.groupProactiveOwnerAt += 1;
       if (out.mentioned.peer && out.mentioned.owner) state.counts.groupProactiveBothAt += 1;
       if (out.fallback) state.counts.groupProactiveFallbackAt += 1;
-      state.lastGroupProactiveAt = new Date().toISOString();
+      const sentAt = new Date();
+      const messageId = result?.id ?? result?.message?.id ?? result?.messageId ?? '';
+      state.lastGroupProactiveAt = sentAt.toISOString();
       state.lastGroupProactiveError = null;
+      appendProactiveReceipt(state, buildProactiveReceipt({
+        kind: 'group',
+        requestedTargets: options?.targets,
+        mentioned: out.mentioned,
+        fallback: out.fallback,
+        messageId,
+        at: sentAt,
+      }));
       persist();
       note(`group proactive sent (${Array.from(raw).length} chars, mentioned=${out.mentioned.peer ? 'peer' : ''}${out.mentioned.owner ? '+owner' : ''}${out.fallback ? ' fallback' : ''})`);
       return {
         ok: true,
-        messageId: result?.id ?? result?.message?.id ?? result?.messageId ?? '',
+        messageId,
         chars: Array.from(raw).length,
         selfAt: out.selfAt,
         mentioned: out.mentioned,

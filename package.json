@@ -1,7 +1,7 @@
 {
   "name": "dsh-bots-chart",
-  "version": "1.2.0",
-  "description": "多机器人聊天桥（dsh-bots-chart，当前支持 QQ）：让桌宠用自己的 QQ 机器人收发私聊和群 @，支持主动群聊真 @ 小鲸/主人、伙伴 bot 白名单和防循环。",
+  "version": "1.3.0",
+  "description": "多机器人聊天桥（dsh-bots-chart，当前支持 QQ）：让桌宠用自己的 QQ 机器人收发私聊和群 @，支持主动群聊真 @ 小鲸/主人、主动投递回执与今日计数、伙伴 bot 白名单和防循环。",
   "type": "module",
   "main": "index.js",
   "exports": {

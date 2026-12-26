@@ -3,7 +3,23 @@ import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
-import { buildGroupProactiveRequest, formatGroupProactiveReply, formatPeerInput, formatPeerReply } from '../qq-bridge.js';
+import {
+  appendProactiveReceipt,
+  buildGroupProactiveRequest,
+  buildProactiveReceipt,
+  formatGroupProactiveReply,
+  formatPeerInput,
+  formatPeerReply,
+  localDayKey,
+  proactiveStatus,
+} from '../qq-bridge.js';
+import {
+  LEGACY_SEND_TOOL,
+  LEGACY_STATUS_TOOL,
+  registerBotTools,
+  SEND_TOOL,
+  STATUS_TOOL,
+} from '../index.js';
 import { createProactiveHandler, LEGACY_PROACTIVE_ROUTE, PROACTIVE_ROUTE, registerProactiveRoute } from '../proactive-api.js';
 
 const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'D3990D13DA03965738551ED100504EBE' };
@@ -244,4 +260,131 @@ test('主动群聊接口：新包名注册新路由，同时保留旧前缀兼�
   assert.equal(typeof disposeNew, 'function');
   disposeNew();
   assert.deepEqual(seen, [{ kind: 'prefix', path: '/dsh-bots-chart', handler }, { kind: 'prefix', path: '/dsh-qq-bots', handler }, 'dispose']);
+});
+
+test('主动回执：记录请求收件人、实际 @、兜底来源和 messageId；私聊回执指向主人', () => {
+  const at = new Date(2026, 11, 26, 21, 5, 30);
+  const group = buildProactiveReceipt({
+    kind: 'group',
+    requestedTargets: ['owner', 'admin', 'peer', 'peer'],
+    mentioned: { peer: true, owner: false },
+    fallback: false,
+    messageId: 'ROBOT1.0_text',
+    at,
+  });
+  assert.deepEqual(group, {
+    at: at.toISOString(),
+    day: localDayKey(at),
+    kind: 'group',
+    requested: ['peer', 'owner'],
+    mentioned: ['peer'],
+    fallback: false,
+    messageId: 'ROBOT1.0_text',
+  });
+  const fallback = buildProactiveReceipt({
+    kind: 'group',
+    mentioned: { peer: false, owner: true },
+    fallback: true,
+    messageId: 'ROBOT1.0_fallback',
+    at,
+  });
+  assert.deepEqual(fallback.requested, []);
+  assert.deepEqual(fallback.mentioned, ['owner']);
+  assert.equal(fallback.fallback, true);
+  const owner = buildProactiveReceipt({ kind: 'owner', messageId: 'ROBOT1.0_private', at });
+  assert.deepEqual(owner.requested, ['owner']);
+  assert.deepEqual(owner.mentioned, ['owner']);
+  assert.equal(owner.fallback, false);
+  assert.throws(() => buildProactiveReceipt({ kind: 'unknown' }), /kind/);
+});
+
+test('主动回执与今日计数：只留最近 5 条、旧→新排列、跨日清零但回执不丢', () => {
+  const day1 = new Date(2026, 11, 26, 9, 0, 0);
+  const state = {};
+  for (let i = 1; i <= 6; i += 1) {
+    appendProactiveReceipt(state, buildProactiveReceipt({
+      kind: 'group',
+      requestedTargets: ['peer'],
+      mentioned: { peer: i % 2 === 0, owner: i % 2 === 1 },
+      fallback: i === 6,
+      messageId: `g${i}`,
+      at: new Date(day1.getTime() + i * 60_000),
+    }));
+  }
+  appendProactiveReceipt(state, buildProactiveReceipt({ kind: 'owner', messageId: 'p1', at: new Date(day1.getTime() + 7 * 60_000) }));
+  assert.deepEqual(state.proactiveReceipts.map((r) => r.messageId), ['g3', 'g4', 'g5', 'g6', 'p1']);
+  assert.equal(state.proactiveDaily.day, localDayKey(day1));
+  assert.deepEqual(state.proactiveDaily, { day: localDayKey(day1), owner: 1, group: 6, groupMentionedPeer: 3, groupMentionedOwner: 3, groupFallback: 1 });
+  let view = proactiveStatus(state, new Date(day1.getTime() + 8 * 60_000));
+  assert.deepEqual(view.today, state.proactiveDaily);
+  assert.deepEqual(view.receipts.map((r) => r.messageId), ['g3', 'g4', 'g5', 'g6', 'p1']);
+
+  const day2 = new Date(2026, 11, 27, 0, 5, 0);
+  appendProactiveReceipt(state, buildProactiveReceipt({
+    kind: 'group',
+    requestedTargets: ['owner'],
+    mentioned: { peer: false, owner: true },
+    fallback: true,
+    messageId: 'next-day',
+    at: day2,
+  }));
+  assert.deepEqual(state.proactiveDaily, { day: localDayKey(day2), owner: 0, group: 1, groupMentionedPeer: 0, groupMentionedOwner: 1, groupFallback: 1 });
+  assert.deepEqual(state.proactiveReceipts.map((r) => r.messageId), ['g4', 'g5', 'g6', 'p1', 'next-day']);
+  view = proactiveStatus(state, day2);
+  assert.equal(view.today.day, localDayKey(day2));
+  assert.equal(view.today.group, 1);
+  assert.equal(view.receipts.length, 5);
+  assert.deepEqual(proactiveStatus({ counts: { proactive: 30 } }, day2), {
+    today: { day: localDayKey(day2), owner: 0, group: 0, groupMentionedPeer: 0, groupMentionedOwner: 0, groupFallback: 0 },
+    receipts: [],
+  });
+});
+
+test('工具改名：bots_chart_send/status 为主名，pet_qq_send/qq_bots_status 保留为弃用别名', async () => {
+  assert.deepEqual([SEND_TOOL, LEGACY_SEND_TOOL, STATUS_TOOL, LEGACY_STATUS_TOOL], ['bots_chart_send', 'pet_qq_send', 'bots_chart_status', 'qq_bots_status']);
+  const defs = [];
+  const ctx = { tools: { register(def) { defs.push(def); } } };
+  const calls = [];
+  const bridge = {
+    async sendProactive(text) { calls.push(['owner', text]); return { ok: true, messageId: 'private-id' }; },
+    async sendGroupProactive(text, options) { calls.push(['group', text, options]); return { ok: true, messageId: 'group-id', selfAt: true, mentioned: { peer: true, owner: false }, fallback: false }; },
+  };
+  registerBotTools(ctx, { callPet: async () => { throw new Error('不应调用桌宠'); }, qqBridge: bridge });
+  assert.deepEqual(defs.map((d) => d.name), ['bots_chart_send', 'pet_qq_send', 'bots_chart_status', 'qq_bots_status']);
+  const by = Object.fromEntries(defs.map((d) => [d.name, d]));
+  assert.doesNotMatch(by.bots_chart_send.description, /^【旧名兼容/);
+  assert.match(by.bots_chart_send.description, /bots_chart_status/);
+  assert.match(by.pet_qq_send.description, /^【旧名兼容，已弃用】请优先改用 bots_chart_send/);
+  assert.doesNotMatch(by.bots_chart_status.description, /^【旧名兼容/);
+  assert.match(by.bots_chart_status.description, /最近 5 条主动投递回执/);
+  assert.match(by.qq_bots_status.description, /^【旧名兼容，已弃用】请优先改用 bots_chart_status/);
+
+  const sent = await by.bots_chart_send.execute({ text: '@小鲸 嗨', target: 'group' });
+  assert.equal(sent.messageId, 'group-id');
+  assert.deepEqual(calls.at(-1), ['group', '@小鲸 嗨', undefined]);
+  const legacySent = await by.pet_qq_send.execute({ text: '在吗' });
+  assert.equal(legacySent.target, 'owner');
+  assert.equal(legacySent.messageId, 'private-id');
+  assert.deepEqual(calls.at(-1), ['owner', '在吗']);
+  await assert.rejects(() => by.bots_chart_send.execute({}), /^Error: bots_chart_send: 要给 text/);
+  await assert.rejects(() => by.pet_qq_send.execute({}), /^Error: pet_qq_send: 要给 text/);
+
+  const summary = {
+    ok: true, version: 'test', configured: true, connected: true, petId: 'main', allowedPeers: ['小鲸'], counts: 'proactive=4',
+    lastReadyAt: '', lastReplyAt: '', lastError: '', proactiveToday: { day: '2026-12-26', owner: 1, group: 2, groupMentionedPeer: 2, groupMentionedOwner: 0, groupFallback: 1 },
+    proactiveReceipts: [
+      { at: new Date(2026, 11, 26, 21, 5, 30).toISOString(), kind: 'owner', requested: ['owner'], mentioned: ['owner'], fallback: false, messageId: 'private-id' },
+      { at: new Date(2026, 11, 26, 21, 6, 0).toISOString(), kind: 'group', requested: [], mentioned: ['peer'], fallback: true, messageId: 'group-fallback-id' },
+      { at: new Date(2026, 11, 26, 21, 7, 0).toISOString(), kind: 'group', requested: ['owner'], mentioned: ['owner'], fallback: false, messageId: 'group-text-id' },
+    ],
+    lastProactiveError: '', lastGroupProactiveError: '', compat: 'patched', profileDir: 'C:/profile',
+  };
+  for (const name of ['bots_chart_status', 'qq_bots_status']) {
+    const rendered = by[name].output.render({}, summary)[0].text;
+    assert.match(rendered, /今日主动（2026-12-26）：私聊 1 条｜群聊 2 条/);
+    assert.match(rendered, /请求：未指定（由正文 @ 决定）｜实际 @：小鲸｜来源：桥按目标兜底｜messageId：group-fallback-id/);
+    assert.match(rendered, /请求：主人｜实际 @：主人｜来源：正文自己写的 @｜messageId：group-text-id/);
+    assert.ok(rendered.indexOf('group-text-id') < rendered.indexOf('group-fallback-id'));
+    assert.ok(rendered.indexOf('group-fallback-id') < rendered.indexOf('private-id'));
+  }
 });
