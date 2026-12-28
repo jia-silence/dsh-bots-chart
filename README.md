@@ -11,14 +11,14 @@
 - **主动群聊真 @：结构化收件人是唯一真相（2.0）**：发群主动消息必须给 `targets`——`["peer"]` 叫小鲸、`["owner"]` 叫主人、`["peer","owner"]` 两个都叫（重复项去重，真 @ 顺序固定先小鲸后主人）；缺省、空数组或含其他值直接报错，不再默认补 @小鲸。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，直接写想说的话，不自己写 @。为兼容升级前留下的旧格式，句首的 `@小鲸` / `@主人` 称呼只作为装饰被剥掉，绝不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝，防止绕过收件人定向。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{"text":"晚上好","targets":["owner"]}`），供同进程的 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 仍是兼容别名，但同样要求 `targets`。工具返回 `targets` 与桥实际生成的 `mentioned`，不再有旧版 `selfAt` / `fallback`。
 - **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件留一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（新群聊 `targets` 表示桥统一按收件人生成；私聊 `private`）、平台返回的 messageId。旧状态里 1.3.x 的历史回执仍能读，缺 `source` 的按 `fallback`（桥按目标兜底）或 `handwritten`（正文自己写的 @）标出来源，原始 `requested` 不改写。只保留最近 5 条（旧→新）；按本地日期单独统计今日私聊/群聊条数、群聊里含 @小鲸/@主人的条数，过了当地零点自动换新一天，历史累计计数不受影响。新群发累计记 `groupProactiveTargeted`，旧字段 `groupProactiveSelfAt` / `groupProactiveFallbackAt` 保留但不再增长。用 `bots_chart_status`（旧名 `qq_bots_status`）查看；回执不含凭据。
 - **多 bot @（仅普通群回复）**：允许名单里的伙伴 bot 在群里 @ 本机器人；桌宠回复它们时，句首的 `@昵称` 转成真正的 QQ mention，伙伴漏写时兜底补上，普通回复和代码块不误转，避免两个 bot 互相刷屏。这条旧路径只用于被动回复伙伴 bot，与上面的主动群发收件人协议互不影响。
-- **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 5.14.1 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。版本升级会覆盖，需要重新打。
+- **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。已实测 5.14.1 与 5.16.1；补丁按目标版本里的精确代码匹配，匹配不到会报错而不是假装成功。版本升级会覆盖补丁，需要重新打。
 - **工具改名与沿用旧名的地方**：主工具名是 `bots_chart_send`、`bots_chart_status`；旧名 `pet_qq_send`、`qq_bots_status` 保留为已弃用的兼容别名，指向同一份实现。内部模块 `qq-bridge.js`、profile 里已带凭据/认领关系的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量都保持原样，老机器升级不用搬文件或改配置。
 
 ## 如何安装和卸载
 
 **安装**
 
-1. 准备 DSH 桌面端（本版面向 0.3.x）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.1.0 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠；3.1.0 起主动敲门正文不再手写 @。搭配旧版 3.0 也能用，桥会剥掉旧称呼后仍按它传来的 `targets` 发，不会误路由）。
+1. 准备 DSH 桌面端（本版要求 `dsh` 引擎 `^0.4.0-rc.1`）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.1.1 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠；3.1.0 起主动敲门正文不再手写 @。搭配旧版 3.0 也能用，桥会剥掉旧称呼后仍按它传来的 `targets` 发，不会误路由）。
 2. 克隆并安装依赖：
 
    ```powershell
@@ -43,14 +43,14 @@
    ```
 
 5. 重启 DSH，工具列表里应出现主名 `bots_chart_send` 和 `bots_chart_status`（旧别名 `pet_qq_send`、`qq_bots_status` 也保留），状态写入 `<profile>/dsh-pet-qq.state.json`。
-6. 可选（只在同时使用 `@xmanrui/dsh-im` 5.14.1 且需要群内 bot 双向 @ 时）：把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行：
+6. 可选（只在同时使用 `@xmanrui/dsh-im` 且需要群内 bot 双向 @ 时）：把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行：
 
    ```powershell
    $env:DSH_PROFILE_DIR = "$env:USERPROFILE\.dsh\profiles\desktop"
    node compat/patch-dsh-im.mjs
    ```
 
-   打完补丁后在 DSH 里重载 `@xmanrui/dsh-im` 或重启 DSH。该补丁只适配 5.14.1，升级 dsh-im 后需重新运行。
+   打完补丁后在 DSH 里重载 `@xmanrui/dsh-im` 或重启 DSH。已实测 `@xmanrui/dsh-im` 5.14.1 与 5.16.1；补丁不是版本无关的自动适配器，升级 dsh-im 后请重新运行，若上游代码结构变了会直接报错并保留原文件。
 
 **卸载**
 

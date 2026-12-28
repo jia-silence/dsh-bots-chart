@@ -45,5 +45,13 @@
     "qqbot",
     "multi-bot"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jia-silence/dsh-bots-chart.git"
+  },
+  "homepage": "https://github.com/jia-silence/dsh-bots-chart#readme",
+  "bugs": {
+    "url": "https://github.com/jia-silence/dsh-bots-chart/issues"
+  },
   "license": "MIT"
 }
