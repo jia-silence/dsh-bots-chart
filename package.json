@@ -1,16 +1,19 @@
 {
   "name": "dsh-bots-chart",
-  "version": "2.0.0",
-  "description": "多机器人聊天桥（dsh-bots-chart，当前支持 QQ）：让桌宠用自己的 QQ 机器人收发私聊和群 @；主动群聊的收件人只由结构化 targets 决定，桥统一生成真 @，附可查的投递回执与今日计数、伙伴 bot 白名单和防循环。",
+  "version": "2.1.0",
+  "description": "多机器人聊天桥（dsh-bots-chart，当前支持 QQ）：让桌宠用自己的 QQ 机器人收发私聊和群 @；插件详情页带配置与状态面板（AppID/AppSecret、白名单、在线状态、回执）；主动群聊的收件人只由结构化 targets 决定，桥统一生成真 @，附可查的投递回执与今日计数、伙伴 bot 白名单和防循环。",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./qq-bridge": "./qq-bridge.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
+    "settings.js",
     "qq-bridge.js",
     "proactive-api.js",
     "compat/",
@@ -21,7 +24,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/bots-chart.test.mjs",
+    "test": "node --test test/bots-chart.test.mjs test/settings.test.mjs",
     "patch:dsh-im": "node compat/patch-dsh-im.mjs"
   },
   "dependencies": {
@@ -30,6 +33,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "engines": {

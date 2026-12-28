@@ -1,12 +1,13 @@
 # dsh-bots-chart
 
-[English](README.en.md) · 当前版本 2.0.0 · [更新记录](CHANGELOG.md)
+[English](README.en.md) · 当前版本 2.1.0 · [更新记录](CHANGELOG.md)
 
 ## 功能简介
 
 多机器人聊天桥（原名 `dsh-qq-bots`，当前首发支持 QQ）：让桌宠「大肥鱼」用自己的 QQ 官方机器人账号收发消息，不和桌宠桥接混在一起。
 
 - **私聊与群聊**：通过 `@tencent-connect/qqbot-nodejs` 连接 QQ 官方机器人网关；私聊只认领第一个给机器人发消息的人，群聊只处理 @ 了机器人的消息。
+- **插件详情页里的配置与状态面板（2.1）**：不用再手写配置文件。DSH 插件管理里打开 `dsh-bots-chart` 的详情页，就能填 AppID、AppSecret、桌宠 id 和伙伴 bot 白名单，保存后桥自动重连；上半部分实时显示在线状态、收发/忽略/失败计数、今日主动消息、最近回执、最近错误和兼容补丁状态。AppSecret 只写不读：页面和接口都不会回显明文，留空表示保持原值；保存走 DSH 认证过的本地接口，不直接改 `cordis.patch.yml`。配置文件仍是原来的 `<profile>/dsh-pet-qq.config.json`，手工写的未知字段会原样保留。
 - **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`bots_chart_send` 工具（旧名 `pet_qq_send`）支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 加必填的 `targets` 主动发到已认领的小群。
 - **主动群聊真 @：结构化收件人是唯一真相（2.0）**：发群主动消息必须给 `targets`——`["peer"]` 叫小鲸、`["owner"]` 叫主人、`["peer","owner"]` 两个都叫（重复项去重，真 @ 顺序固定先小鲸后主人）；缺省、空数组或含其他值直接报错，不再默认补 @小鲸。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，直接写想说的话，不自己写 @。为兼容升级前留下的旧格式，句首的 `@小鲸` / `@主人` 称呼只作为装饰被剥掉，绝不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝，防止绕过收件人定向。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{"text":"晚上好","targets":["owner"]}`），供同进程的 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 仍是兼容别名，但同样要求 `targets`。工具返回 `targets` 与桥实际生成的 `mentioned`，不再有旧版 `selfAt` / `fallback`。
 - **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件留一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（新群聊 `targets` 表示桥统一按收件人生成；私聊 `private`）、平台返回的 messageId。旧状态里 1.3.x 的历史回执仍能读，缺 `source` 的按 `fallback`（桥按目标兜底）或 `handwritten`（正文自己写的 @）标出来源，原始 `requested` 不改写。只保留最近 5 条（旧→新）；按本地日期单独统计今日私聊/群聊条数、群聊里含 @小鲸/@主人的条数，过了当地零点自动换新一天，历史累计计数不受影响。新群发累计记 `groupProactiveTargeted`，旧字段 `groupProactiveSelfAt` / `groupProactiveFallbackAt` 保留但不再增长。用 `bots_chart_status`（旧名 `qq_bots_status`）查看；回执不含凭据。
@@ -28,7 +29,7 @@
    ```
 
 3. 在 DSH 插件管理里把这个本地目录作为 bundle 安装并启用；手工方式是在 profile 的 `package.json` 的 `dependencies` 里加入 `"dsh-bots-chart": "file:D:/你的路径/dsh-bots-chart"`，并在 `dsh.profile.bundles` 里启用 `dsh-bots-chart`。
-4. 在 `<profile>` 目录（通常是 `%USERPROFILE%\.dsh\profiles\desktop`）新建 `dsh-pet-qq.config.json`，填入 QQ 开放平台机器人的凭据与允许的伙伴 bot。**这个文件含密钥，不要提交到 Git：**
+4. 在 DSH 插件管理里打开 `dsh-bots-chart` 的详情页，在「QQ 机器人桥」面板里填入 QQ 开放平台机器人的 AppID、AppSecret 和需要放行的伙伴 bot，点保存即可（保存后桥自动重连，不需要重启 DSH）。如果更习惯手写，也可以在 `<profile>` 目录（通常是 `%USERPROFILE%\.dsh\profiles\desktop`）新建 `dsh-pet-qq.config.json`，填入同样的内容。**这个文件含密钥，不要提交到 Git：**
 
    ```json
    {
@@ -42,7 +43,7 @@
    }
    ```
 
-5. 重启 DSH，工具列表里应出现主名 `bots_chart_send` 和 `bots_chart_status`（旧别名 `pet_qq_send`、`qq_bots_status` 也保留），状态写入 `<profile>/dsh-pet-qq.state.json`。
+5. 刷新页面或重启 DSH，工具列表里应出现主名 `bots_chart_send` 和 `bots_chart_status`（旧别名 `pet_qq_send`、`qq_bots_status` 也保留），状态写入 `<profile>/dsh-pet-qq.state.json`；面板顶部的徽标应显示已连接（未填写凭据时显示未配置）。
 6. 可选（只在同时使用 `@xmanrui/dsh-im` 且需要群内 bot 双向 @ 时）：把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行：
 
    ```powershell

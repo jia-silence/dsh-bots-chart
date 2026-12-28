@@ -1,5 +1,15 @@
 # dsh-bots-chart 更新记录
 
+## 2.1.0（2026-12-28）
+
+**插件详情页里的配置与状态面板**：不再必须手写 `dsh-pet-qq.config.json`；协议、工具和配置文件格式都不变。
+
+- **新面板**：`client.js` 通过 `plugins.bundle.config` 插槽挂在 `dsh-bots-chart` 的插件详情页（`package.json` 增加 `./client` 导出与 `dsh.client.platform: "web"`）。上半部分是只读状态：在线/配置徽标、重新连接按钮、收到/回复/忽略/失败/主动私聊/主动群聊计数、认领关系、今日主动消息、最近回执、最近错误、兼容层状态、配置文件路径。下半部分可改：启用开关、AppID、AppSecret、桌宠 id、伙伴 bot 白名单（增删行，名字/openid/mentionId），保存与重新读取。
+- **安全**：`settings.js` 注册 DSH 认证的本地设置接口（`/dsh-bots-chart/settings`，每会话随机 token 校验；宿主剥不剥前缀都认）。AppSecret 只写不读，状态和保存响应都不含明文；留空保持原值。错误信息会把当前 AppSecret 替换成 `***`。写入保留原有未知字段，保存前校验并写临时文件再原子替换；现有配置损坏时拒绝覆盖并提示先修复。
+- **只改桌面配置不再另开副本**：仍然读写 `<profile>/dsh-pet-qq.config.json`；内容没变化时保存不写盘、不重连。`qq-bridge.js` 的 `installQqBridge` 新增 `restart()`，会先消掉旧连接、作废旧 `launch` 代次再重连，避免并发重连重复注册/双重回复；未配置或已停用时重连也安全。
+- **工具不变**：`bots_chart_send` / `bots_chart_status` 参数和返回未改；面板数据与 `bots_chart_status` 同源，复用状态文件和兼容层探针。
+- **测试**：新增 `test/settings.test.mjs` 6 项，覆盖默认值、密钥不回显与留空保持、字段校验与不写盘、损坏文件不覆盖、接口 token 校验与路由卸载、桥在停用配置下安全重连。`node --test test/bots-chart.test.mjs test/settings.test.mjs` 共 27 项全过。
+
 ## 2.0.0（2026-12-26）
 
 **主动群聊的收件人改为「结构化 targets 是唯一真相」**，和 `dsh-pet-harness` 3.1.0 配套；被动收发消息、普通群回复的 `formatPeerReply`、私聊主动消息都不变。

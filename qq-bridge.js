@@ -356,6 +356,7 @@ export function installQqBridge(ctx, { callPet }) {
   let restartTimer = null;
   let config = null;
   let state = null;
+  let launchSeq = 0;
   const seen = new Set();
   const jobs = [];
   let pumping = false;
@@ -381,6 +382,23 @@ export function installQqBridge(ctx, { callPet }) {
   const warn = (text) => {
     try { ctx.logger?.warn?.(`${TAG} ${text}`); } catch { /* ignore */ }
   };
+
+  /** 停掉当前连接并让还在 await 的 launch() 作废；不碰 stopped，重载后可继续 launch。 */
+  function stopCurrent() {
+    launchSeq += 1;
+    if (restartTimer) clearTimeout(restartTimer);
+    restartTimer = null;
+    const current = bot;
+    const ctl = abort;
+    bot = null;
+    abort = null;
+    if (state) {
+      state.connected = false;
+      persist();
+    }
+    try { ctl?.abort(); } catch { /* ignore */ }
+    try { current?.stop(); } catch { /* ignore */ }
+  }
   const persist = () => {
     if (!state) return;
     try {
@@ -406,6 +424,8 @@ export function installQqBridge(ctx, { callPet }) {
     if (stopped || restartTimer) return;
     restartTimer = setTimeout(() => {
       restartTimer = null;
+      if (stopped) return;
+      stopCurrent();
       void launch();
     }, delayMs);
     restartTimer.unref?.();
@@ -413,8 +433,14 @@ export function installQqBridge(ctx, { callPet }) {
 
   async function launch() {
     if (stopped) return;
+    const seq = ++launchSeq;
     config = readConfig();
     if (!config) {
+      if (state) {
+        state.connected = false;
+        persist();
+      }
+      state = null;
       note('no config; QQ bridge idle');
       return;
     }
@@ -427,11 +453,12 @@ export function installQqBridge(ctx, { callPet }) {
     try {
       sdk = await import('@tencent-connect/qqbot-nodejs');
     } catch (error) {
+      if (stopped || seq !== launchSeq) return;
       fail('加载 QQ SDK 失败', error);
       scheduleRestart(60_000);
       return;
     }
-    if (stopped) return;
+    if (stopped || seq !== launchSeq) return;
     const { QQBot, contentSanitizer } = sdk;
     const botMentionIds = new Set([config.appId]);
     const normalizeMentions = (message) => {
@@ -473,6 +500,7 @@ export function installQqBridge(ctx, { callPet }) {
       });
       if (typeof contentSanitizer === 'function') instance.use(contentSanitizer({ parseFaceTags: true }));
     } catch (error) {
+      if (stopped || seq !== launchSeq) return;
       fail('创建 QQ 客户端失败', error);
       scheduleRestart(30_000);
       return;
@@ -799,17 +827,21 @@ export function installQqBridge(ctx, { callPet }) {
     }
   }
 
+  /** 手动重载：重新读配置，停掉旧连接再用新配置拉起（设置页保存后调用）。 */
+  function restart() {
+    if (stopped) return false;
+    stopCurrent();
+    config = null;
+    void launch();
+    return true;
+  }
+
   ctx.effect(() => () => {
     stopped = true;
-    if (restartTimer) clearTimeout(restartTimer);
-    restartTimer = null;
-    const current = bot;
-    bot = null;
-    try { abort?.abort(); } catch { /* ignore */ }
-    try { current?.stop(); } catch { /* ignore */ }
+    stopCurrent();
     jobs.length = 0;
   });
 
   void launch();
-  return { sendProactive, sendGroupProactive };
+  return { sendProactive, sendGroupProactive, restart };
 }

@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { formatPeerInput, formatPeerReply, installQqBridge, normalizeGroupTargets, proactiveStatus, profileDir } from './qq-bridge.js';
 import { createProactiveHandler, registerProactiveRoute, LEGACY_PROACTIVE_ROUTE } from './proactive-api.js';
+import { createSettingsServer } from './settings.js';
 
 export { formatPeerInput, formatPeerReply };
 
@@ -249,6 +250,40 @@ function readStateSummary() {
   }
 }
 
+/** 设置页用的只读状态：不含 appSecret，计数给对象而不是拼好的字符串。 */
+function readGuiStatus() {
+  const cfg = readConfigSummary();
+  const st = readStateSummary();
+  let raw = null;
+  try { raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { /* 尚未运行或文件不可读 */ }
+  const counts = {};
+  for (const key of ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt']) {
+    const n = raw?.counts?.[key];
+    counts[key] = Number.isFinite(n) ? n : 0;
+  }
+  return {
+    version: pluginVersion(),
+    configured: cfg.configured,
+    enabled: cfg.enabled,
+    connected: cfg.enabled && cfg.configured && st.connected,
+    petId: cfg.petId,
+    allowedPeers: cfg.peers,
+    counts,
+    lastReadyAt: st.lastReadyAt,
+    lastReplyAt: st.lastReplyAt,
+    lastError: st.lastError,
+    lastErrorAt: typeof raw?.lastErrorAt === 'string' ? raw.lastErrorAt : '',
+    claimed: { owner: Boolean(raw?.ownerOpenid), group: Boolean(raw?.groupOpenid) },
+    proactiveToday: st.proactiveToday,
+    proactiveReceipts: st.proactiveReceipts,
+    lastProactiveError: st.lastProactiveError,
+    lastGroupProactiveError: st.lastGroupProactiveError,
+    compat: compatStatus(),
+    profileDir: profileDir(),
+    stateExists: raw !== null,
+  };
+}
+
 /**
  * 小鲸侧 dsh-im 兼容层状态。优先信补丁器落的 marker（比对当前 bundle 的 sha256），
  * 否则按 5.14.1 的特征推断（老补丁没写过 marker）：
@@ -305,6 +340,22 @@ function installProactiveApi(ctx, qqBridge) {
         }
       };
     }, 'bots-chart: 主动群聊接口');
+  });
+}
+
+/** 设置/状态页的宿主接口；页面本身是 client.js 里的 plugins.bundle.config 组件。 */
+function installSettingsUi(ctx, { restart }) {
+  ctx.inject(['webServer'], (sub) => {
+    sub.effect(() => {
+      const server = createSettingsServer({
+        ctx: sub,
+        getStatus: readGuiStatus,
+        restart,
+        log: (message) => { try { sub.logger?.info?.(message); } catch { /* ignore */ } },
+      });
+      if (!server) return undefined;
+      return () => server.dispose();
+    }, 'bots-chart: 设置页');
   });
 }
 
@@ -559,5 +610,6 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
 export function apply(ctx) {
   const qqBridge = installQqBridge(ctx, { callPet });
   installProactiveApi(ctx, qqBridge);
+  installSettingsUi(ctx, { restart: qqBridge.restart });
   registerBotTools(ctx, { callPet, qqBridge });
 }
