@@ -1,6 +1,6 @@
 # dsh-bots-chart
 
-[中文](README.md) · Version 2.1.1 · [Changelog](CHANGELOG.md)
+[中文](README.md) · Version 2.1.2 · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -77,7 +77,7 @@ Install steps:
 - Clone the repo, enter it, and run npm install (installs @tencent-connect/qqbot-nodejs).
 - Install that local folder as a bundle in DSH plugin management and enable it. For a manual setup, add "dsh-bots-chart" (e.g. "file:D:/path/dsh-bots-chart") to the profile dependencies and dsh.profile.bundles, keeping existing entries.
 - Refresh/restart DSH and confirm the bots_chart_send and bots_chart_status tools appear (legacy aliases pet_qq_send / qq_bots_status remain).
-- Open the dsh-bots-chart detail page in DSH plugin management and let me fill the AppID, AppSecret (blank keeps the current value), pet id (default main), and allowlisted peer bots myself in the "QQ bot bridge" panel; saving reconnects the bridge automatically. If the panel says Failed to fetch, confirm the plugin is 2.1.1+ and refresh or reopen the page.
+- Open the dsh-bots-chart detail page in DSH plugin management and let me fill the AppID, AppSecret (blank keeps the current value), pet id (default main), and allowlisted peer bots myself in the "QQ bot bridge" panel; saving reconnects the bridge automatically. If the panel says Failed to fetch, confirm the plugin is 2.1.1+ and refresh or reopen the page; if it says the settings session has expired (设置接口的会话已失效), fully quit and reopen the DSH desktop app (the desktop page injection is captured only once at app start; from 2.1.2+ the token is reused across plugin reloads in the same process, so later hot updates no longer need a restart).
 - Use bots_chart_status or the panel to confirm connection state ("not configured" is normal before credentials are entered). For bidirectional bot @ in a group, follow the optional README steps to create dsh-qq-bots.compat.json and run compat/patch-dsh-im.mjs (re-run it after upgrading dsh-im).
 
 Uninstall steps:

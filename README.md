@@ -1,6 +1,6 @@
 # dsh-bots-chart
 
-[English](README.en.md) · 当前版本 2.1.1 · [更新记录](CHANGELOG.md)
+[English](README.en.md) · 当前版本 2.1.2 · [更新记录](CHANGELOG.md)
 
 ## 功能简介
 
@@ -77,7 +77,7 @@
 - 克隆仓库后进入目录执行 npm install（安装 @tencent-connect/qqbot-nodejs）。
 - 在 DSH 插件管理里把该本地目录作为 bundle 安装并启用；若手工配置，则把 "dsh-bots-chart" 加入 profile 的 dependencies（如 "file:D:/路径/dsh-bots-chart"）和 dsh.profile.bundles，保留原有条目。
 - 刷新/重启 DSH，确认 bots_chart_send 和 bots_chart_status 工具出现（旧别名 pet_qq_send / qq_bots_status 也保留）。
-- 打开 DSH 插件管理里 dsh-bots-chart 的详情页“QQ 机器人桥”面板，让我自己填 AppID、AppSecret（留空表示保持原值）、桌宠 id（默认 main）和需要放行的伙伴 bot 白名单，保存后桥会自动重连。若面板显示 Failed to fetch，请确认插件是 2.1.1+ 并刷新或重新打开页面。
+- 打开 DSH 插件管理里 dsh-bots-chart 的详情页“QQ 机器人桥”面板，让我自己填 AppID、AppSecret（留空表示保持原值）、桌宠 id（默认 main）和需要放行的伙伴 bot 白名单，保存后桥会自动重连。若面板显示 Failed to fetch，请确认插件是 2.1.1+ 并刷新或重新打开页面；若提示“设置接口的会话已失效”，请完全退出并重新打开 DSH 桌面端（桌面版的页面注入只在应用启动时采集一次；2.1.2+ 的令牌在同一进程内跨插件重载复用，之后热更新不必再重启）。
 - 用 bots_chart_status 或面板确认连接状态（未配置凭据时显示未配置属正常）。需要群内 bot 之间互相 @ 时，再按 README 可选步骤配置 dsh-qq-bots.compat.json 并运行 compat/patch-dsh-im.mjs（升级 dsh-im 后需重打）。
 
 卸载步骤：

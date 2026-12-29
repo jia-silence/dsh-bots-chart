@@ -2,8 +2,12 @@
  * dsh-bots-chart · 设置页的宿主侧接口（只挂在本机 DSH webServer 的认证路由后）。
  *
  * 配置仍写在 profile 目录的 dsh-pet-qq.config.json（和 QQ 桥读的是同一份文件，老用户零迁移）。
- * 页面地址带一次性随机 token，API 还要校验请求头；任何响应都不回传 appSecret 原文，
+ * 页面地址带本进程内稳定的随机 token，API 还要校验请求头；任何响应都不回传 appSecret 原文，
  * 只回 appSecretSet 表示「是否已设置」。保存后由 QQ 桥重新读配置并重连。
+ *
+ * token 在同一 DSH 进程内跨插件重载复用（Symbol.for 挂到 globalThis，不写磁盘、不对外暴露）：
+ * DSH Desktop 的页面注入只在应用启动时采集一次，如果热重载就换 token，已打开的页面会一直 401，
+ * 只能靠重启整个应用恢复。进程重启后重新随机生成，页面重新加载时拿到新的 token。
  */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -14,6 +18,17 @@ import { profileDir } from './qq-bridge.js';
 export const SETTINGS_PATH = '/dsh-bots-chart/settings';
 export const SETTINGS_GLOBAL = '__DSH_BOTS_CHART_SETTINGS__';
 export const SETTINGS_TOKEN_HEADER = 'x-bots-chart-token';
+const TOKEN_SLOT = Symbol.for('dsh-bots-chart.settings-token.v1');
+
+function processToken() {
+  const existing = globalThis[TOKEN_SLOT];
+  if (typeof existing === 'string' && existing.length === 64) return existing;
+  const token = randomBytes(32).toString('hex');
+  try {
+    Object.defineProperty(globalThis, TOKEN_SLOT, { value: token, configurable: true, enumerable: false, writable: false });
+  } catch { globalThis[TOKEN_SLOT] = token; }
+  return token;
+}
 
 const MAX_BODY = 32 * 1024;
 const PET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -225,7 +240,7 @@ function safeError(error) {
 export function createSettingsServer({ ctx, getStatus, restart, log = () => {} }) {
   const webServer = ctx?.get?.('webServer');
   if (!webServer || typeof webServer.register !== 'function') return null;
-  const token = randomBytes(32).toString('hex');
+  const token = processToken();
   const apiPrefix = SETTINGS_PATH + '/api';
 
   const handle = async (req, res) => {

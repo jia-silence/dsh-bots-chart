@@ -253,6 +253,27 @@ test('设置接口：带 token 校验、注入页面全局、状态不含密钥�
   assert.deepEqual(host.injectTable(), [], 'dispose 后不再注入全局');
 });
 
+test('token 在同一进程内跨插件重载复用：热重载后旧页面手里的 token 仍然有效', async () => {
+  resetConfig({ enabled: true, appId: 'APP_1', appSecret: SECRET, petId: 'main', allowedBotPeers: [] });
+  const first = makeHost();
+  const serverA = createSettingsServer({ ctx: first.ctx, getStatus: () => ({}) });
+  const tokenA = new URL(serverA.url).searchParams.get('token');
+  serverA.dispose();
+
+  const second = makeHost();
+  const serverB = createSettingsServer({ ctx: second.ctx, getStatus: () => ({}) });
+  const tokenB = new URL(serverB.url).searchParams.get('token');
+  assert.equal(tokenB, tokenA, '重载后沿用同一进程 token');
+
+  // 模拟 DSH Desktop 只在启动时采集过一次页面注入：客户端手里是旧 token，请求打到新实例。
+  const state = await callRoute(second.route().handler, {
+    url: '/api/state',
+    headers: { [SETTINGS_TOKEN_HEADER]: tokenA },
+  });
+  assert.equal(state.status, 200);
+  serverB.dispose();
+});
+
 test('QQ 桥 restart：无配置/已停用时也能安全重载，卸载后返回 false', async () => {
   resetConfig({ enabled: false, appId: 'A', appSecret: SECRET });
   const cleanups = [];
