@@ -1,88 +1,169 @@
 # dsh-bots-chart
 
-[English](README.en.md) · 当前版本 2.1.3 · [更新记录](CHANGELOG.md)
+[中文](README.md) · 当前版本 2.1.3 · [更新记录](CHANGELOG.md)
 
-## 功能简介
+## 一、插件功能
 
-多机器人聊天桥（原名 `dsh-qq-bots`，当前首发支持 QQ）：让桌宠「大肥鱼」用自己的 QQ 官方机器人账号收发消息，不和桌宠桥接混在一起。
+`dsh-bots-chart` 是面向 DeepSeek Harness（DSH）的多机器人聊天桥（原名 `dsh-qq-bots`，当前首发支持 QQ）：让桌宠用自己的 QQ 官方机器人账号收发消息。它和桌宠插件通过 HTTP API 协作，不和桌宠的桥接逻辑混在一起。
 
 - **私聊与群聊**：通过 `@tencent-connect/qqbot-nodejs` 连接 QQ 官方机器人网关；私聊只认领第一个给机器人发消息的人，群聊只处理 @ 了机器人的消息。
-- **插件详情页里的配置与状态面板（2.1）**：不用再手写配置文件。DSH 插件管理里打开 `dsh-bots-chart` 的详情页，就能填 AppID、AppSecret、桌宠 id 和伙伴 bot 白名单，保存后桥自动重连；上半部分实时显示在线状态、收发/忽略/失败计数、今日主动消息、最近回执、最近错误和兼容补丁状态。AppSecret 只写不读：页面和接口都不会回显明文，留空表示保持原值；保存走 DSH 认证过的本地接口，不直接改 `cordis.patch.yml`。配置文件仍是原来的 `<profile>/dsh-pet-qq.config.json`，手工写的未知字段会原样保留。
-- **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠的回复发回 QQ；`bots_chart_send` 工具（旧名 `pet_qq_send`）支持直接发一段话，或让桌宠本体作答后发到主人私聊，也可以用 `target: "group"` 加必填的 `targets` 主动发到已认领的小群。
-- **主动群聊真 @：结构化收件人是唯一真相（2.0）**：发群主动消息必须给 `targets`——`["peer"]` 叫小鲸、`["owner"]` 叫主人、`["peer","owner"]` 两个都叫（重复项去重，真 @ 顺序固定先小鲸后主人）；缺省、空数组或含其他值直接报错，不再默认补 @小鲸。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，直接写想说的话，不自己写 @。为兼容升级前留下的旧格式，句首的 `@小鲸` / `@主人` 称呼只作为装饰被剥掉，绝不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝，防止绕过收件人定向。插件在本机认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（`{"text":"晚上好","targets":["owner"]}`），供同进程的 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `POST /dsh-qq-bots/api/group-proactive` 仍是兼容别名，但同样要求 `targets`。工具返回 `targets` 与桥实际生成的 `mentioned`，不再有旧版 `selfAt` / `fallback`。
-- **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件留一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（新群聊 `targets` 表示桥统一按收件人生成；私聊 `private`）、平台返回的 messageId。旧状态里 1.3.x 的历史回执仍能读，缺 `source` 的按 `fallback`（桥按目标兜底）或 `handwritten`（正文自己写的 @）标出来源，原始 `requested` 不改写。只保留最近 5 条（旧→新）；按本地日期单独统计今日私聊/群聊条数、群聊里含 @小鲸/@主人的条数，过了当地零点自动换新一天，历史累计计数不受影响。新群发累计记 `groupProactiveTargeted`，旧字段 `groupProactiveSelfAt` / `groupProactiveFallbackAt` 保留但不再增长。用 `bots_chart_status`（旧名 `qq_bots_status`）查看；回执不含凭据。
-- **多 bot 自主收尾（仅普通群回复）**：允许名单里的伙伴 bot 在群里 @ 本机器人；桌宠回复它们时，每次由它自己决定怎么收尾——句首 `@昵称` 转成真正的 QQ mention 叫醒对方；句首 `【不@】` 照常发正文但不带任何 mention（不叫醒对方，正文里的 mention 标签和 `@昵称` 也会清掉）；只写 `【不回】`（或 `【不@】` 后没有正文）则整条静默、什么都不发。句首既没写 @ 也没写收尾标记时才兜底补 @（记 `peerFallbackAt`）；收尾标记只在句首生效。`bots_chart_status` 新增 `peerNoAt`、`peerSilent` 计数。普通回复和代码块不误转，避免两个 bot 互相刷屏。这条路径只用于被动回复伙伴 bot，与上面的主动群发收件人协议互不影响。
-- **兼容补丁（可选）**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。已实测 5.14.1、5.16.1 与 5.16.2；补丁按代码结构定位（不再写死压缩后的变量名），匹配不到会报错并保留原文件，但它仍不是版本无关的适配器，升级 dsh-im 后请重新运行。
-- **工具改名与沿用旧名的地方**：主工具名是 `bots_chart_send`、`bots_chart_status`；旧名 `pet_qq_send`、`qq_bots_status` 保留为已弃用的兼容别名，指向同一份实现。内部模块 `qq-bridge.js`、profile 里已带凭据/认领关系的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量都保持原样，老机器升级不用搬文件或改配置。
+- **插件详情页配置与状态面板**：在 DSH 插件管理里打开 `dsh-bots-chart` 详情页，可以填 AppID、AppSecret、桌宠 id 和伙伴 bot 白名单，保存后桥自动重连。面板实时显示在线状态、收发/忽略/失败计数、今日主动消息、最近回执、最近错误和兼容补丁状态。AppSecret 只写不读：页面和接口不会回显明文，留空表示保持原值；保存走 DSH 认证过的本地接口，不直接改 `cordis.patch.yml`。配置文件是 `<profile>/dsh-pet-qq.config.json`，手工写的未知字段会原样保留。
+- **转给桌宠**：把收到的文字转给 dsh-pet 的 `/chat`，再把桌宠回复发回 QQ。`bots_chart_send` 工具（旧名 `pet_qq_send`）可以直接发一段话、让桌宠本体作答后发到用户私聊，也可以用 `target: "group"` 加必填的 `targets` 主动发到已认领的小群；`bots_chart_status`（旧名 `qq_bots_status`）查看桥状态。
+- **主动群聊真 @（2.0 协议）**：发群主动消息必须给 `targets`——`["peer"]` 叫伙伴（另一位 bot）、`["owner"]` 叫主人/用户、`["peer","owner"]` 两个都叫（重复项去重，真 @ 顺序固定先伙伴后主人）；缺省、空数组或含其他值直接报错。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，不要自己写 `@`。旧版句首的 `@` 称呼只作为装饰被剥掉，不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝。桥在同进程认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（如 `{"text":"晚上好","targets":["owner"]}`）供 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `/dsh-qq-bots/api/group-proactive` 是兼容别名，同样要求 `targets`。工具结果返回 `targets` 与桥实际生成的 `mentioned`。
+- **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件写一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（`targets` / `private`）、平台返回的 `messageId`。旧版 1.3.x 回执仍可读，缺 `source` 的按 `fallback` 或 `handwritten` 标出来源。只保留最近 5 条；今日私聊/群聊计数和群聊含 @ 的计数按本地日期换日，历史累计保留；新群发累计记 `groupProactiveTargeted`。回执不含凭据。
+- **多 bot 自主收尾（仅普通群回复）**：允许名单里的伙伴 bot 可以在群里 @ 本机器人；桌宠回复它们时，每次由它自己决定怎么收尾：句首 `@昵称` 转成真正的 QQ mention；句首 `【不@】` 照常发正文但不带任何 mention（正文里的 mention 标签和 `@昵称` 也会清掉）；只写 `【不回】`（或 `【不@】` 后没有正文）则整条静默。句首既没写 @ 也没写标记时兜底补 @（记 `peerFallbackAt`）。状态里新增 `peerNoAt`、`peerSilent` 计数；普通回复和代码块不误转，避免两个 bot 互相刷屏。
+- **可选的 dsh-im 本地兼容补丁**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 打两处补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention。已实测 5.14.1、5.16.1 与 5.16.2；补丁按代码结构定位，不再写死压缩后的变量名，匹配不到会报错并保留原文件。但它不是版本无关的适配器，**升级 dsh-im 后需要重新运行**。
+- **名称兼容**：主工具名是 `bots_chart_send`、`bots_chart_status`；旧名 `pet_qq_send`、`qq_bots_status` 保留为已弃用的兼容别名。内部模块 `qq-bridge.js`、profile 里的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量保持原样，老机器升级不用搬文件或改配置。
 
-## 如何安装和卸载
+## 二、如何安装
 
-**安装**
+### 前置条件
 
-1. 准备 DSH 桌面端（本版要求 `dsh` 引擎 `^0.4.0-rc.1`）、可用的桌宠插件 dsh-pet，以及 `dsh-pet-harness` 3.1.1 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠；3.1.0 起主动敲门正文不再手写 @。搭配旧版 3.0 也能用，桥会剥掉旧称呼后仍按它传来的 `targets` 发，不会误路由）。
-2. 克隆并安装依赖：
+1. DSH 桌面端，`dsh` 引擎 `^0.4.0-rc.1`；Node.js `>= 20.18`（或使用 DSH 自带的 Electron 作为 Node，见下文）。
+2. 已安装并启用的桌宠插件 dsh-pet。
+3. `dsh-pet-harness` 3.1.1 或更新版本（原 `dsh-pet-link`，负责把消息交给桌宠）；搭配旧的 3.0 也能用，推荐 3.1.1+。
+4. 你自己的 QQ 开放平台机器人账号（AppID、AppSecret），并且已把机器人配置好。**密钥由你自己在插件详情页或本地配置文件里填写，不要提交到 Git，不要发给 AI 助手或写进 README。**
+5. 确认你的 DSH profile 目录（Windows 通常是 `%USERPROFILE%\.dsh\profiles\desktop`，即 `（xxxx）` 对应的你的 profile），不要覆盖其他插件配置。
 
-   ```powershell
-   git clone https://github.com/jia-silence/dsh-bots-chart.git
-   cd dsh-bots-chart
-   npm install
-   ```
+### 下载与安装
 
-3. 在 DSH 插件管理里把这个本地目录作为 bundle 安装并启用；手工方式是在 profile 的 `package.json` 的 `dependencies` 里加入 `"dsh-bots-chart": "file:D:/你的路径/dsh-bots-chart"`，并在 `dsh.profile.bundles` 里启用 `dsh-bots-chart`。
-4. 在 DSH 插件管理里打开 `dsh-bots-chart` 的详情页，在「QQ 机器人桥」面板里填入 QQ 开放平台机器人的 AppID、AppSecret 和需要放行的伙伴 bot，点保存即可（保存后桥自动重连，不需要重启 DSH）。如果更习惯手写，也可以在 `<profile>` 目录（通常是 `%USERPROFILE%\.dsh\profiles\desktop`）新建 `dsh-pet-qq.config.json`，填入同样的内容。**这个文件含密钥，不要提交到 Git：**
+1. 获取代码，任选一种：
+   - 从 [GitHub Releases](https://github.com/jia-silence/dsh-bots-chart/releases) 下载当前版本 `v2.1.3` 的源码压缩包（zip / tar.gz）并解压，例如解压到 `D:/（xxxx）/dsh-bots-chart`；
+   - 或执行：
+     ```powershell
+     git clone https://github.com/jia-silence/dsh-bots-chart.git
+     cd dsh-bots-chart
+     npm install
+     ```
+2. 在 DSH 插件管理里把这个本地目录作为 bundle 安装并启用（推荐）。手工方式：在 profile 的 `package.json` 的 `dependencies` 里加入 `"dsh-bots-chart": "file:D:/（xxxx）/dsh-bots-chart"`，并把 `dsh-bots-chart` 加入 `dsh.profile.bundles`，在 profile 目录重新解析依赖（如 `pnpm install` / `npm install`）。
+3. 完全退出并重新打开 DSH；确认工具列表出现 `bots_chart_send`、`bots_chart_status`（旧别名 `pet_qq_send`、`qq_bots_status` 也在）。
+4. 在 DSH 插件管理里打开 `dsh-bots-chart` 详情页，在「QQ 机器人桥」面板中填入 QQ 开放平台机器人的 AppID、AppSecret、桌宠 id（默认 `main`）和需要放行的伙伴 bot，点击保存。保存后桥会自动重连，不需要重启 DSH。若更习惯手写配置，可在 `<profile>` 新建 `dsh-pet-qq.config.json`（含密钥，不要提交到 Git）：
 
    ```json
    {
      "enabled": true,
-     "appId": "你的机器人 AppID",
-     "appSecret": "你的机器人 AppSecret",
+     "appId": "（xxxx）",
+     "appSecret": "（xxxx）",
      "petId": "main",
      "allowedBotPeers": [
-       { "name": "大肥鱼", "openid": "伙伴 bot 的 openid", "mentionId": "伙伴 bot 的成员号（缺省用 openid）" }
+       { "name": "（xxxx）", "openid": "（xxxx）", "mentionId": "（xxxx）" }
      ]
    }
    ```
-
-5. 刷新页面或重启 DSH，工具列表里应出现主名 `bots_chart_send` 和 `bots_chart_status`（旧别名 `pet_qq_send`、`qq_bots_status` 也保留），状态写入 `<profile>/dsh-pet-qq.state.json`；面板顶部的徽标应显示已连接（未填写凭据时显示未配置）。
-6. 可选（只在同时使用 `@xmanrui/dsh-im` 且需要群内 bot 双向 @ 时）：把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行：
-
+5. 刷新页面或重启 DSH，面板顶部徽标应显示已连接；未填写凭据时显示未配置是正常的。运行时状态写入 `<profile>/dsh-pet-qq.state.json`。
+6. **可选步骤：只在同时使用 `@xmanrui/dsh-im` 且需要群内 bot 双向 @ 时，才需要打本地兼容补丁。** 先把 `compat/dsh-im-compat.example.json` 复制为 `<profile>/dsh-qq-bots.compat.json`，填入每个 `@昵称` 对应的成员号，然后运行补丁脚本（在插件目录执行）：
    ```powershell
-   $env:DSH_PROFILE_DIR = "$env:USERPROFILE\.dsh\profiles\desktop"
+   $env:DSH_PROFILE_DIR = "$env:USERPROFILE\.dsh\profiles\desktop"   # 换成你的 profile 路径（xxxx）
    node compat/patch-dsh-im.mjs
    ```
+   如果系统没有把 `node` 加入 PATH，可以用 DSH 自带的 Electron 以 Node 模式运行（Windows 常见位置 `%USERPROFILE%\.dsh\electron\electron.exe`）：
+   ```powershell
+   $env:DSH_PROFILE_DIR = "$env:USERPROFILE\.dsh\profiles\desktop"
+   $env:ELECTRON_RUN_AS_NODE = "1"
+   & "$env:USERPROFILE\.dsh\electron\electron.exe" "$PWD\compat\patch-dsh-im.mjs"
+   ```
+   脚本会输出 JSON，包含 `ok`、`dshImVersion`、`bundleChanged`、各步骤结果和 `warnings`；`ok: true`、`warnings: []` 才算补丁应用成功。**运行后必须完全退出并重新打开 DSH 桌面端**（不要只刷新页面或停用再启用插件）；重启后在 dsh-im 的 QQ 频道页确认在线并做一次群内测试。
 
-   打完补丁后在 DSH 里重载 `@xmanrui/dsh-im` 或重启 DSH。已实测 `@xmanrui/dsh-im` 5.14.1、5.16.1 与 5.16.2；补丁不是版本无关的自动适配器，升级 dsh-im 后请重新运行，若上游代码结构变了会直接报错并保留原文件。
+### 安装后的操作要点
 
-**卸载**
+- **给桌宠发消息**：在私聊里给机器人发消息；群聊里 @ 机器人。
+- **主动发消息**：用 `bots_chart_send`；发到群里时 `target` 必须为 `group` 且提供 `targets`（`["peer"]` / `["owner"]` / 两个都要），正文不要手写 `@`。
+- **排障**：用 `bots_chart_status` 或详情页面板看在线状态、最近回执、最近错误、兼容补丁状态；也可直接问桌宠。
+- **兼容补丁是可选且需要维护的**：升级 dsh-im 或升级本插件后，如果依赖群内 bot 双向 @，请重跑上述补丁脚本并完整重启 DSH。
 
-1. 在 DSH 插件管理里停用并移除 `dsh-bots-chart`（手工安装则从 profile 的依赖与 bundle 列表里去掉），重启 DSH。
-2. 删除克隆下来的插件目录。
-3. 按需删除 `<profile>` 下的 `dsh-pet-qq.state.json`、`dsh-pet-qq.config.json`（含密钥，不用时务必清掉）和 `dsh-qq-bots.compat*.json`。
-4. 如果打过 dsh-im 兼容补丁，重新安装同版本 `@xmanrui/dsh-im` 可恢复原文件。
+### 让其他 AI 帮你安装和卸载
 
-## 让其他 AI 帮你安装和卸载
-
-可以把下面这段直接发给别人的 AI 助手（它需要能读写本机文件与终端，并且能看到本 README）：
+把下面这段直接发给别人的 AI 助手（它需要能读写本机文件与终端，并能看到本 README）：
 
 ```text
 请帮我安装 dsh-bots-chart（https://github.com/jia-silence/dsh-bots-chart）到本机的 DeepSeek Harness。先只读检查，把缺的前置条件列给我看，再动手；不确定的路径问我，不要猜。
 
+我的环境信息（请向我确认或替换成实际值）：
+- DSH profile 目录：%USERPROFILE%\.dsh\profiles\desktop（或（xxxx））
+- 我要安装到的目录：D:/（xxxx）/dsh-bots-chart
+- 我的 QQ 机器人 AppID / AppSecret 由我自己填写，你不要编造、替我填或把密钥打印/提交到 Git。
+- 是否需要群内 bot 双向 @（勾选）：是（xxxx） / 否
+
 前置条件：
-1. DSH 桌面端，dsh 引擎 ^0.4.0-rc.1；Node.js >= 20.18。
-2. 已安装并启用的桌宠插件 dsh-pet，以及 dsh-pet-harness 3.1.1 或更新版本（3.0 也能用，但推荐 3.1.1+；原 dsh-pet-link 已并入）。
-3. 我自己的 QQ 开放平台机器人账号（AppID、AppSecret）。密钥由我自己在插件详情页或配置文件里填写，你不要替我编造、代填或把密钥打印/提交到 Git。
-4. 确认我的 profile 目录（通常是 %USERPROFILE%\.dsh\profiles\desktop）以及现有 DSH 配置方式；不要覆盖已有的其他插件配置。
+1. DSH 桌面端，dsh 引擎 ^0.4.0-rc.1；Node.js >= 20.18（没有 node 命令时可用 DSH 自带的 Electron-as-Node）。
+2. 已安装并启用的桌宠插件 dsh-pet，以及 dsh-pet-harness 3.1.1 或更新版本（3.0 也能用，但推荐 3.1.1+）。
+3. 我自己的 QQ 开放平台机器人账号（AppID、AppSecret）。密钥只由我自己在插件详情页或配置文件里填写。
+4. 不要覆盖我的其他插件配置；修改前先备份将要改的文件。
 
 安装步骤：
-- 克隆仓库后进入目录执行 npm install（安装 @tencent-connect/qqbot-nodejs）。
-- 在 DSH 插件管理里把该本地目录作为 bundle 安装并启用；若手工配置，则把 "dsh-bots-chart" 加入 profile 的 dependencies（如 "file:D:/路径/dsh-bots-chart"）和 dsh.profile.bundles，保留原有条目。
-- 刷新/重启 DSH，确认 bots_chart_send 和 bots_chart_status 工具出现（旧别名 pet_qq_send / qq_bots_status 也保留）。
-- 打开 DSH 插件管理里 dsh-bots-chart 的详情页“QQ 机器人桥”面板，让我自己填 AppID、AppSecret（留空表示保持原值）、桌宠 id（默认 main）和需要放行的伙伴 bot 白名单，保存后桥会自动重连。若面板显示 Failed to fetch，请确认插件是 2.1.1+ 并刷新或重新打开页面；若提示“设置接口的会话已失效”，请完全退出并重新打开 DSH 桌面端（桌面版的页面注入只在应用启动时采集一次；2.1.2+ 的令牌在同一进程内跨插件重载复用，之后热更新不必再重启）。
-- 用 bots_chart_status 或面板确认连接状态（未配置凭据时显示未配置属正常）。需要群内 bot 之间互相 @ 时，再按 README 可选步骤配置 dsh-qq-bots.compat.json 并运行 compat/patch-dsh-im.mjs（升级 dsh-im 后需重打）。
+- 从 GitHub Releases 下载当前版本源码包或 git clone 仓库，解压/克隆到本地目录后执行 npm install 安装 @tencent-connect/qqbot-nodejs。
+- 在 DSH 插件管理里把该本地目录作为 bundle 安装并启用；若手工配置，则把 dsh-bots-chart 加入 profile 的 dependencies（file: 路径）和 dsh.profile.bundles，保留原有条目，并重新解析依赖。
+- 完全退出并重新打开 DSH，确认 bots_chart_send 和 bots_chart_status 工具出现（旧别名 pet_qq_send / qq_bots_status 也在）。
+- 打开 DSH 插件管理里 dsh-bots-chart 的详情页，让我自己填 AppID、AppSecret（留空表示保持原值）、桌宠 id（默认 main）和伙伴 bot 白名单；保存后桥会自动重连。
+- 若面板提示“没有拿到设置接口”或“设置接口的会话已失效”，先刷新页面；仍不行就完全退出并重新打开 DSH 桌面端（不要只刷新）。若提示 Failed to fetch，确认版本是 2.1.1+。
+- 用 bots_chart_status 或面板确认连接状态（未配置凭据时显示未配置属正常）。
 
 卸载步骤：
-- 在 DSH 插件管理停用并移除 dsh-bots-chart（手工安装则从 profile 的依赖、bundles 和相关配置条目去掉），重启 DSH，确认工具不再出现。
-- 删除 git clone 的插件目录前先跟我确认。
+- 在 DSH 插件管理停用并移除 dsh-bots-chart（手工安装则从 dependencies、dsh.profile.bundles 和相关配置条目去掉），完全重启 DSH，确认工具不再出现。
+- 删除克隆目录前先问我。
 - 询问我是否删除 profile 下的 dsh-pet-qq.config.json（含密钥）、dsh-pet-qq.state.json 和 dsh-qq-bots.compat*.json；不要擅自删除。
-- 若打过 dsh-im 兼容补丁，重新安装同版本的 @xmanrui/dsh-im 可恢复原文件（或按补丁备份恢复），完成后告诉我。
+- 若打过 dsh-im 兼容补丁，按 README 的“完全卸载”步骤恢复 dsh-im 原文件，完成后告诉我。
 ```
+
+### 完全卸载
+
+1. 在 DSH 插件管理里停用并移除 `dsh-bots-chart`；手工安装时，从 profile 的 `package.json` `dependencies`、`dsh.profile.bundles` 以及相关配置条目中移除，然后重新解析依赖。
+2. 完全退出并重新打开 DSH，确认 `bots_chart_send`、`bots_chart_status`（及旧别名）不再出现。
+3. 删除本地克隆或解压出来的插件目录（比如 `D:/（xxxx）/dsh-bots-chart`）。
+4. 处理本插件留在 `<profile>` 的数据文件：`dsh-pet-qq.config.json`（含 AppSecret）、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json`。确认不再需要后自行删除；只卸载插件不会自动清理它们。
+5. **恢复 dsh-im（如果打过兼容补丁）**：在 DSH 插件管理里重新安装相同版本的 `@xmanrui/dsh-im` 即可还原被改写的文件（补丁脚本也会保留原文件备份，见 `compat/` 或脚本输出；恢复前确认备份路径）。恢复后完全退出并重新打开 DSH，确认 dsh-im 的 QQ 频道正常在线。
+6. 如果只是不再需要群内 bot 双向 @、但仍要保留本插件：不要卸载插件，只需用同版本重装 dsh-im 还原补丁，并删除 `dsh-qq-bots.compat*.json`/兼容配置即可。
+
+## 三、问题修复指南
+
+### 1. 最常见问题：升级 dsh-im 后，群内 bot 不能互相 @ 或回复不渲染真 @（本地补丁失效）
+
+- **症状**：之前桌宠和另一个 bot 在群里能互相 @；更新 `@xmanrui/dsh-im` 后（例如升级到新版本 `（xxxx）`）群内 bot 消息不再触发，或回复里 `@昵称` 变成纯文本、对方收不到提醒；`bots_chart_status` 的兼容层状态可能显示未打补丁/版本不匹配。
+- **原因**：我们不是修改 dsh-im 的源码仓库，而是用 `compat/patch-dsh-im.mjs` 给本地已安装的 dsh-im 打包文件打补丁。DSH 更新或重新安装 dsh-im 时会覆盖回官方文件，本地补丁自然消失；这不是补丁脚本或 dsh-im 账号坏了。
+- **修复步骤**：
+  1. 先确认本插件目录里有 `compat/patch-dsh-im.mjs`，并确认 `<profile>/dsh-qq-bots.compat.json` 存在且 `@昵称` 对应的成员号正确（模板见 `compat/dsh-im-compat.example.json`）。
+  2. 在插件目录重新运行补丁脚本（命令见上文「下载与安装」第 6 步）。Windows 没有 `node` 时用 DSH 自带的 Electron：设置 `ELECTRON_RUN_AS_NODE=1`，用它运行脚本。
+  3. 看脚本输出 JSON：`ok: true`、`warnings: []`、`bundleChanged: true`（或提示已经打过）表示成功。补丁脚本按代码结构定位，匹配不到时会报错并保留原文件；若 dsh-im 版本超出已实测范围（5.14.1 / 5.16.1 / 5.16.2），把输出里的 `warnings` 和版本号交给本插件维护者更新适配，**不要手改压缩后的 bundle**。
+  4. **完全退出并重新打开 DSH 桌面端**（托盘/后台也退出），不要只刷新页面或停用再启用插件。
+  5. 验证：dsh-im 的 QQ 频道页显示「1/1 在线」「运行正常」；在群里 @ 桌宠 bot 发一条消息，确认它能收到并回复；需要的话用「检查连接」发测试消息。
+- **以后如何避免反复踩坑**：记住“dsh-im 一升级，本地补丁就要重跑 + 完整重启”。把这一步写进升级流程；如果你用不到群内 bot 双向 @，直接不做兼容补丁即可，不影响普通私聊/群 @ 机器人功能。
+
+### 2. 补丁已打好，但更新/启用后仍不生效；插件管理提示需要重启（`package-moved`）
+
+- **症状**：脚本输出 `ok: true`，但重启前群内行为没变；或插件管理操作显示 `application: "restart-required"`、`restartReason: "package-moved"`。
+- **原因**：DSH 插件管理器对移动/替换过的包不做热加载；页面刷新或停用再启用都不够。
+- **修复**：完整退出 DSH 桌面端再重新打开，确认版本号和工具列表。Windows 可查看 `%APPDATA%\@deepseek-ai\dsh-desktop\plugin-operations\operations.jsonl`，若最近记录是 `restart-required` 就必须重启；这同样适用于更新 dsh-im 5.16.x 后的情况。
+
+### 3. 详情页面板显示“没有拿到设置接口”或“设置接口的会话已失效”
+
+- **原因**：详情页加载时没有拿到插件注入的设置入口，或拿到的是应用上一次启动时的旧会话 token。桌面端页面注入只在应用启动时采集一次。
+- **修复/验证**：先刷新页面或退出详情页重开；确认插件已启用且版本为 `2.1.3+`（同进程内 token 跨插件重载复用）。仍失败就完全退出并重新打开 DSH。`2.1.3+` 还修复了深色主题下按钮白底白字看不清的问题；`2.1.2+` 修复 token 热重载失效；`2.1.1+` 修复桌面端跨源 `Failed to fetch`。
+
+### 4. 面板显示 `Failed to fetch`
+
+- **原因**：旧版在桌面端 `dsh-app://app` 页面跨源请求 `127.0.0.1`，被 CORS 拦住。
+- **修复**：升级到 `2.1.1+`（已改为页面同源路径，经 DSH 认证转发），然后完全重启 DSH。
+
+### 5. 面板显示未配置、桥离线或消息不回复
+
+- **未配置**：尚未填写 AppID/AppSecret。在详情页「QQ 机器人桥」面板填写并保存，保存后自动重连，无需重启。
+- **桥离线/最近错误**：确认 QQ 开放平台机器人凭据有效且机器人已启用；看详情页「最近错误」和 `bots_chart_status` 输出。凭据有误时重新在面板填写 AppSecret（留空表示保持原值，填新值才会覆盖）。
+- **工具没出现**：确认 profile 里 bundle 已启用、依赖已解析（在插件目录执行过 `npm install`）、并完全重启过 DSH。
+- **手动配置未知字段被保留**：这是预期行为；不要把含 `appSecret` 的 `dsh-pet-qq.config.json` 提交到 Git。
+
+### 6. 主动群发报 `targets` 相关错误
+
+- **原因**：2.0 起主动群发必须显式提供结构化收件人，缺省、空数组或含其他值都会被拒绝。
+- **修复**：调用 `bots_chart_send` 时设 `target: "group"` 并传 `targets`：只叫伙伴 `["peer"]`、只叫主人 `["owner"]`、两个都叫 `["peer","owner"]`。正文只写内容，不写 `@` 或 `<qqbot-at-user>` 标签；QQ 真 mention 由桥统一生成。
+
+### 7. 伙伴 bot 在群里刷屏或收尾不符合预期
+
+- 检查回复句首标记：`@昵称` = 叫醒对方；`【不@】` = 只发正文不带 mention；`【不回】`（或 `【不@】` 后没有正文）= 整条静默。标记只在句首生效；普通回复和代码块不误转。状态里的 `peerFallbackAt` / `peerNoAt` / `peerSilent` 可用来排查。
+
+### 8. 卸载后想恢复 dsh-im 原文件
+
+- 在 DSH 插件管理里重新安装相同版本的 `@xmanrui/dsh-im`，或使用补丁脚本保留的原文件备份恢复，然后完全退出并重开 DSH。恢复后 dsh-im 的 QQ 频道页应显示在线；本插件自身的配置/状态文件按需清理即可。
+
+## 许可证
+
+MIT License。
