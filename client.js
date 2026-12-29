@@ -70,8 +70,10 @@ window.__ModuleLoader__.load({
         const url = new URL(injected.url);
         const token = url.searchParams.get('token') || '';
         if (!token) return null;
-        const sameOrigin = typeof location !== 'undefined' && url.origin === location.origin;
-        const base = (sameOrigin ? '' : url.origin) + url.pathname.replace(/\/+$/, '') + '/api';
+        // 始终走当前页面同源路径：DSH Desktop 页面是 dsh-app://app，而宿主注入的 url
+        // 写的是 127.0.0.1:<随机端口>。跨源直接请求本机端口会被 CORS 拦成 Failed to fetch；
+        // 同源相对路径由桌面外壳带认证转发到宿主（浏览器里当前 origin 本来也是宿主）。
+        const base = url.pathname.replace(/\/+$/, '') + '/api';
         return { token, base };
       } catch {
         return null;

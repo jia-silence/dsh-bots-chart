@@ -229,7 +229,7 @@ function readStateSummary() {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     const c = raw?.counts || {};
-    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt'];
+    const keys = ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt', 'peerNoAt', 'peerSilent'];
     const proactive = proactiveStatus(raw);
     return {
       connected: raw?.connected === true,
@@ -257,7 +257,7 @@ function readGuiStatus() {
   let raw = null;
   try { raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch { /* 尚未运行或文件不可读 */ }
   const counts = {};
-  for (const key of ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt']) {
+  for (const key of ['received', 'replied', 'ignored', 'failed', 'proactive', 'proactiveGroup', 'groupProactiveTargeted', 'groupProactiveOwnerAt', 'groupProactiveBothAt', 'groupProactiveSelfAt', 'groupProactiveFallbackAt', 'peerReceived', 'peerReplied', 'peerSelfAt', 'peerFallbackAt', 'peerNoAt', 'peerSilent']) {
     const n = raw?.counts?.[key];
     counts[key] = Number.isFinite(n) ? n : 0;
   }

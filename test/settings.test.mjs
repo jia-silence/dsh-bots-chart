@@ -270,3 +270,39 @@ test('QQ 桥 restart：无配置/已停用时也能安全重载，卸载后返�
   assert.equal(bridge.restart(), false, '已停止的桥不能再重连');
   resetConfig();
 });
+
+test('桌面 dsh-app://app 页面：配置客户端走页面同源相对地址，不跨源直连宿主端口', async () => {
+  const vm = await import('node:vm');
+  const file = new URL('../client.js', import.meta.url);
+  const marker = '    return module.exports;';
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(source.includes(marker), 'client factory return marker changed');
+  const instrumented = source.replace(marker, `    globalThis.__probeApiConfig = apiConfig;\n${marker}`);
+  let definition = null;
+  const sandbox = {
+    URL,
+    window: { __ModuleLoader__: { load(d) { definition = d; } } },
+    __DSH_BOTS_CHART_SETTINGS__: { url: 'http://127.0.0.1:49403/dsh-bots-chart/settings?token=test-token' },
+  };
+  vm.runInNewContext(instrumented, sandbox, { filename: file.pathname });
+  const fakeReact = {
+    createElement() {}, useState(value) { return [value, () => {}]; }, useEffect() {},
+    useRef(value) { return { current: value }; }, useCallback(fn) { return fn; },
+  };
+  const exports_ = definition.factory((name) => {
+    if (name === 'react') return fakeReact;
+    throw new Error(`unexpected require: ${name}`);
+  });
+  assert.equal(typeof exports_.apply, 'function');
+  const api = sandbox.__probeApiConfig();
+  assert.equal(api.token, 'test-token');
+  assert.equal(api.base, '/dsh-bots-chart/settings/api');
+  assert.equal(
+    new URL(`${api.base}/state`, 'dsh-app://app').href,
+    'dsh-app://app/dsh-bots-chart/settings/api/state',
+  );
+  assert.equal(
+    new URL(`${api.base}/config`, 'dsh-app://app').href,
+    'dsh-app://app/dsh-bots-chart/settings/api/config',
+  );
+});

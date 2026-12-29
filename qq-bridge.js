@@ -54,8 +54,11 @@ export function formatPeerInput(peer, text) {
 
 /**
  * 桌宠给伙伴机器人的回复 → QQ 群 markdown。
- * 它自己在句首写了 @<伙伴名>，就把它这一下转成 QQ 真正的 mention，并去掉重复的字面 @；
- * 万一它忘了写，仍然兜底补上真 mention，保证对方收得到（同时记 peerFallbackAt 便于发现又忘了）。
+ * 每次由它自己决定这段群回复怎么收尾：
+ * - 句首写 @<伙伴名>：转成 QQ 真正的 mention，并去掉重复的字面 @（对方会收到提醒）；
+ * - 句首写【不@】：照常发正文，但清掉一切会提醒对方的 mention（noMention: true）；
+ * - 只写【不回】（或【不@】后面没正文）：完全不发（silent: true）。
+ * 句首既没写 @ 也没写收尾标记时，仍兜底补真 mention，保证对方收得到（记 peerFallbackAt 便于发现又忘了）。
  * peer.mentionId 是伙伴在本机器人视角下的成员号；没单独配就用 openid。
  */
 export function formatPeerReply(peer, reply) {
@@ -63,6 +66,21 @@ export function formatPeerReply(peer, reply) {
   const name = typeof peer?.name === 'string' ? peer.name.trim() : '';
   const mentionId = typeof peer?.mentionId === 'string' ? peer.mentionId.trim() : '';
   if (!name || !mentionId) throw new Error('bots-chart: formatPeerReply 需要 peer.name 和 peer.mentionId');
+  // 自主收尾：只有句首标记生效（容忍 Markdown 加粗和标记内空格）。
+  if (/^(?:\*\*|__)?\s*【\s*不回\s*】/u.test(raw)) return { text: '', selfAt: false, silent: true };
+  const noAt = raw.match(new RegExp(`^(?:\\*\\*|__)?\\s*【\\s*不\\s*[@＠]\\s*(?:${escapeRegExp(name)})?\\s*】(?:\\*\\*|__)?`, 'u'));
+  if (noAt) {
+    // 正文里不留任何真 mention 标签或可见的 @<伙伴名>，也清掉句首残留的称呼和标点。
+    const body = raw
+      .slice(noAt[0].length)
+      .replace(/<qqbot-at-user\b[^>]*\/?>(?:<\/qqbot-at-user>)?/giu, '')
+      .replace(new RegExp(`[@＠]\\s*${escapeRegExp(name)}`, 'gu'), '')
+      .replace(/^[\s，,、：:！!]+/u, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (!body) return { text: '', selfAt: false, silent: true };
+    return { text: body, selfAt: false, noMention: true };
+  }
   const match = raw.match(selfAtPeerPattern(name));
   const mention = `<qqbot-at-user id="${mentionId}" />`;
   if (!match) return { text: `${mention} ${raw}`, selfAt: false };
@@ -332,7 +350,7 @@ function freshState(appId) {
     proactiveDaily: null,
     lastError: null,
     lastErrorAt: null,
-    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveTargeted: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0 },
+    counts: { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveTargeted: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, peerNoAt: 0, peerSilent: 0 },
   };
 }
 
@@ -340,7 +358,7 @@ function loadState(appId) {
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     if (raw && raw.version === 1 && raw.botAppId === appId) {
-      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveTargeted: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, ...(raw.counts || {}) };
+      raw.counts = { received: 0, replied: 0, ignored: 0, failed: 0, proactive: 0, proactiveGroup: 0, groupProactiveTargeted: 0, groupProactiveOwnerAt: 0, groupProactiveBothAt: 0, groupProactiveSelfAt: 0, groupProactiveFallbackAt: 0, peerReceived: 0, peerReplied: 0, peerSelfAt: 0, peerFallbackAt: 0, peerNoAt: 0, peerSilent: 0, ...(raw.counts || {}) };
       return { ...freshState(appId), ...raw };
     }
   } catch {
@@ -696,12 +714,24 @@ export function installQqBridge(ctx, { callPet }) {
           }
           if (!reply) throw new Error('pet returned an empty reply');
           if (job.peer) {
-            // 桌宠自己写 @<伙伴名> 就采用它的；忘了才兜底。标记里用本机器人视角下伙伴的成员号。
+            // 桌宠自己决定：@<伙伴名> 就叫醒对方，【不@】只发正文不提醒，【不回】完全不发；都没写才兜底。
+            // 标记里用本机器人视角下伙伴的成员号。
             const out = formatPeerReply(job.peer, reply);
-            await instance.sendMarkdown(job.target, out.text);
-            if (out.selfAt) state.counts.peerSelfAt += 1;
-            else state.counts.peerFallbackAt += 1;
-            state.counts.peerReplied += 1;
+            if (out.silent) {
+              state.counts.peerSilent += 1;
+              persist();
+              note('stayed silent (peer chose to close the round)');
+              continue;
+            }
+            if (out.noMention) {
+              await instance.sendText(job.target, out.text);
+              state.counts.peerNoAt += 1;
+            } else {
+              await instance.sendMarkdown(job.target, out.text);
+              if (out.selfAt) state.counts.peerSelfAt += 1;
+              else state.counts.peerFallbackAt += 1;
+              state.counts.peerReplied += 1;
+            }
           } else {
             await instance.sendText(job.target, reply);
           }

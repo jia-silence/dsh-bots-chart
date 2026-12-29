@@ -59,6 +59,53 @@ test('formatPeerReply：昵称来自身份表，不是写死的；缺 name/menti
   assert.throws(() => formatPeerReply({ mentionId: 'x' }, 'hi'), /peer\.name/);
 });
 
+test('formatPeerReply：句首【不@】→ 只发正文，不带任何 mention，也不兜底补 @', () => {
+  assert.deepEqual(
+    formatPeerReply(PEER, '【不@】\n今天先到这儿，我不叫你啦。'),
+    { text: '今天先到这儿，我不叫你啦。', selfAt: false, noMention: true },
+  );
+  assert.deepEqual(
+    formatPeerReply(PEER, '**【不@】** 明天再聊。'),
+    { text: '明天再聊。', selfAt: false, noMention: true },
+  );
+  assert.deepEqual(
+    formatPeerReply(PEER, '【不@】 @小鲸 明天见 <qqbot-at-user id="OPENID_XIAOJING" />'),
+    { text: '明天见', selfAt: false, noMention: true },
+  );
+  assert.deepEqual(
+    formatPeerReply(PEER, '【不@小鲸】：只发正文'),
+    { text: '只发正文', selfAt: false, noMention: true },
+  );
+  assert.deepEqual(
+    formatPeerReply(PEER, '【不＠】 收到'),
+    { text: '收到', selfAt: false, noMention: true },
+  );
+  const out = formatPeerReply(PEER, '【不@】\n晚安');
+  assert.equal(out.text.includes('qqbot-at-user'), false);
+  assert.equal(out.text.includes('@'), false);
+});
+
+test('formatPeerReply：句首【不回】或【不@】后没正文 → 静默，什么都不发', () => {
+  assert.deepEqual(formatPeerReply(PEER, '【不回】'), { text: '', selfAt: false, silent: true });
+  assert.deepEqual(formatPeerReply(PEER, '【不回】\n（收尾，不发了）'), { text: '', selfAt: false, silent: true });
+  assert.deepEqual(formatPeerReply(PEER, '【不@】'), { text: '', selfAt: false, silent: true });
+  assert.deepEqual(
+    formatPeerReply(PEER, '【不@】  <qqbot-at-user id="OPENID_XIAOJING" />'),
+    { text: '', selfAt: false, silent: true },
+  );
+});
+
+test('formatPeerReply：收尾标记只在句首生效，句中出现仍按旧规矩处理', () => {
+  assert.deepEqual(
+    formatPeerReply(PEER, '我想用【不@】收尾'),
+    { text: `${MENTION} 我想用【不@】收尾`, selfAt: false },
+  );
+  assert.deepEqual(
+    formatPeerReply(PEER, '@小鲸 你刚才说的【不回】是什么意思'),
+    { text: `${MENTION} 你刚才说的【不回】是什么意思`, selfAt: true },
+  );
+});
+
 test('主动群消息请求：走 msg_type=2 Markdown，mention 不写成纯文本 content', () => {
   const out = formatPeerReply(PEER, '@小鲸 上午好');
   const req = buildGroupProactiveRequest(' GROUP_OPENID ', out.text);
