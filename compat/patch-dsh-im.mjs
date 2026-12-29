@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// dsh-bots-chart · 小鲸侧 dsh-im 多 bot 兼容补丁（适用于 @xmanrui/dsh-im 5.14.1）。
+// dsh-bots-chart · 小鲸侧 dsh-im 多 bot 兼容补丁（适用于 @xmanrui/dsh-im 5.14.1–5.16.2）。
 // 配置、marker 和环境变量沿用旧名（dsh-qq-bots.* / DSH_QQ_BOTS_*），已装好的机器不用迁移。
 //
 // 做两件事：
@@ -34,6 +34,12 @@ function replaceExactly(text, oldText, newText, label) {
   if (first < 0) throw new Error(`锚点没找到：${label}（dsh-im 版本可能变了，未写入任何改动）`);
   if (text.indexOf(oldText, first + 1) >= 0) throw new Error(`锚点不唯一：${label}（dsh-im 版本可能变了，未写入任何改动）`);
   return text.slice(0, first) + newText + text.slice(first + oldText.length);
+}
+
+function replaceRegexExactly(text, regex, newText, label) {
+  const matches = [...text.matchAll(regex)];
+  if (matches.length !== 1) throw new Error(`锚点${matches.length ? '不唯一' : '没找到'}：${label}（dsh-im 版本可能变了，未写入任何改动）`);
+  return text.replace(regex, newText);
 }
 
 function writeAtomic(target, text) {
@@ -81,21 +87,56 @@ let next = bundle;
 const steps = {};
 
 // 1a. 入站：群内且 addressed 的 bot 消息放行。
-const oldAccept = 't?.senderIsBot===!0||!["c2c","group"].includes(t?.kind)';
-const newAccept = '(t?.senderIsBot===!0&&!(t?.kind==="group"&&pl(t)))||!["c2c","group"].includes(t?.kind)';
-const oldProcess = 't.senderIsBot===!0||!["c2c","group"].includes(t.kind)';
-const newProcess = '(t.senderIsBot===!0&&!(t.kind==="group"&&pl(t)))||!["c2c","group"].includes(t.kind)';
-if (next.includes(newAccept)) steps.accept = 'already-present';
-else { next = replaceExactly(next, oldAccept, newAccept, 'bundle #accept'); steps.accept = 'patched'; }
-if (next.includes(newProcess)) steps.process = 'already-present';
-else { next = replaceExactly(next, oldProcess, newProcess, 'bundle #process'); steps.process = 'patched'; }
+// 压缩后的 addressed 函数名也不写死，从唯一含 GROUP_AT_MESSAGE_CREATE 的判定函数抓。
+const addressedShape = /function ([A-Za-z_$][\w$]*)\(([A-Za-z_$][\w$]*)\)\{return!!\2&&\(\2\.kind!=="group"\|\|\2\[[^\]]+\]===!0\|\|\2\.rawEventType==="GROUP_AT_MESSAGE_CREATE"/g;
+const addressedMatches = [...next.matchAll(addressedShape)];
+if (addressedMatches.length !== 1) {
+  throw new Error(`锚点${addressedMatches.length ? '不唯一' : '没找到'}：bundle addressed check（dsh-im 版本可能变了，未写入任何改动）`);
+}
+const addressedFn = addressedMatches[0][1];
+const acceptPatched = /t\?\.senderIsBot===!0&&!\(t\?\.kind==="group"&&[A-Za-z_$][\w$]*\(t\)\)/g;
+const acceptOld = /t\?\.senderIsBot===!0\|\|!\["c2c","group"\]\.includes\(t\?\.kind\)/g;
+const processPatched = /t\.senderIsBot===!0&&!\(t\.kind==="group"&&[A-Za-z_$][\w$]*\(t\)\)/g;
+const processOld = /t\.senderIsBot===!0\|\|!\["c2c","group"\]\.includes\(t\.kind\)/g;
+if ([...next.matchAll(acceptPatched)].length === 1) steps.accept = 'already-present';
+else {
+  next = replaceRegexExactly(next, acceptOld, `(t?.senderIsBot===!0&&!(t?.kind==="group"&&${addressedFn}(t)))||!["c2c","group"].includes(t?.kind)`, 'bundle #accept');
+  steps.accept = 'patched';
+}
+if ([...next.matchAll(processPatched)].length === 1) steps.process = 'already-present';
+else {
+  next = replaceRegexExactly(next, processOld, `(t.senderIsBot===!0&&!(t.kind==="group"&&${addressedFn}(t)))||!["c2c","group"].includes(t.kind)`, 'bundle #process');
+  steps.process = 'patched';
+}
 
 // 1b. 出站：群回复分片前把显式 @昵称 转真 mention。
-const oldChunk = 'let r=Pg(o),s=[],c=jet()';
-const newChunk = 'let r=Pg(o).map(m=>({...m,markdown:renderQqMentionMarkdown(m.markdown,t)})),s=[],c=jet()';
-const helperAnchor = 'async function cu(n,t,o,{logger:a';
-if (next.includes(newChunk)) steps.chunk = 'already-present';
-else { next = replaceExactly(next, oldChunk, newChunk, 'bundle chunk call'); steps.chunk = 'patched'; }
+// dsh-im 每次发版都会重新压缩变量名（5.16.1 的 cu/Pg/jet 到 5.16.2 变成 yu/Ug/bN），
+// 所以不写死压缩后的名字：按“带 passiveRepliesUsed 的 sendMarkdownReply 函数开头”抓稳定结构。
+const chunkMarker = '.map(m=>({...m,markdown:renderQqMentionMarkdown(m.markdown,t)}))';
+const chunkShape = /async function [A-Za-z_$][\w$]*\([^)]*?\{logger:[^}]*passiveRepliesUsed[^}]*\}=\{\}\)\{let r=([A-Za-z_$][\w$]*)\(o\),s=\[\],c=([A-Za-z_$][\w$]*)\(\)/g;
+const helperShape = /async function [A-Za-z_$][\w$]*\([^)]*?\{logger:[^}]*passiveRepliesUsed[^}]*\}=\{\}\)\{let r=[A-Za-z_$][\w$]*\(o\)/g;
+let helperAnchor = '';
+if (next.includes(chunkMarker)) {
+  steps.chunk = 'already-present';
+} else {
+  const matches = [...next.matchAll(chunkShape)];
+  if (matches.length !== 1) {
+    throw new Error(`锚点${matches.length ? '不唯一' : '没找到'}：bundle chunk call（dsh-im 版本可能变了，未写入任何改动）`);
+  }
+  const match = matches[0];
+  const oldChunk = `let r=${match[1]}(o),s=[],c=${match[2]}()`;
+  const newChunk = `let r=${match[1]}(o)${chunkMarker},s=[],c=${match[2]}()`;
+  next = replaceExactly(next, oldChunk, newChunk, 'bundle chunk call');
+  helperAnchor = match[0].slice(0, match[0].indexOf('{let r='));
+  steps.chunk = 'patched';
+}
+if (!helperAnchor) {
+  const helperMatches = [...next.matchAll(helperShape)];
+  if (helperMatches.length !== 1) {
+    throw new Error(`锚点${helperMatches.length ? '不唯一' : '没找到'}：bundle helper insert（dsh-im 版本可能变了，未写入任何改动）`);
+  }
+  helperAnchor = helperMatches[0][0];
+}
 
 let helper = fs.readFileSync(path.join(here, 'render-qq-mention-markdown.template.js'), 'utf8').trimEnd();
 const helperMarker = '/*__MENTIONS__*/{}';
