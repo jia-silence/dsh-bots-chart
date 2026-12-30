@@ -18,6 +18,7 @@ import path from 'node:path';
 import { formatPeerInput, formatPeerReply, installQqBridge, normalizeGroupTargets, proactiveStatus, profileDir } from './qq-bridge.js';
 import { createProactiveHandler, registerProactiveRoute, LEGACY_PROACTIVE_ROUTE } from './proactive-api.js';
 import { createSettingsServer } from './settings.js';
+import { installGuestBots } from './guest/index.mjs';
 
 export { formatPeerInput, formatPeerReply };
 
@@ -612,4 +613,6 @@ export function apply(ctx) {
   installProactiveApi(ctx, qqBridge);
   installSettingsUi(ctx, { restart: qqBridge.restart });
   registerBotTools(ctx, { callPet, qqBridge });
+  // 客座分支：只有 dsh-guest-bots.config.json 里配置了客座凭据才会启动；默认完全静默。
+  installGuestBots(ctx);
 }

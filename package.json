@@ -16,6 +16,7 @@
     "settings.js",
     "qq-bridge.js",
     "proactive-api.js",
+    "guest/",
     "compat/",
     "cordis.patch.yml",
     "README.md",
@@ -24,7 +25,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/bots-chart.test.mjs test/settings.test.mjs",
+    "test": "node --test test/bots-chart.test.mjs test/settings.test.mjs test/guest.test.mjs",
     "patch:dsh-im": "node compat/patch-dsh-im.mjs"
   },
   "dependencies": {
