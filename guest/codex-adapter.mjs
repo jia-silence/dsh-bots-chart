@@ -40,7 +40,7 @@ export function buildQqPrompt({ guestConfig, text, fresh = true, context = [], m
     : '';
   const quietRule = '你可以自己决定这次说不说话：不想回就只输出【不回】，桥什么都不发；想说话又不想叫醒任何人，就在句首写【不@】或【不@某人】，桥只发正文、不带真 @。';
   const senderLine = fromPeer
-    ? `伙伴机器人${fromName || '另一个机器人'}在群里 @ 你：`
+    ? `${fromName || '另一个机器人'}在群里 @ 你：`
     : '主人在群里 @ 你：';
   if (fresh) {
     return [

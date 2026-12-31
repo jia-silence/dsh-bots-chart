@@ -555,9 +555,10 @@ test('peer reply path: bot @ guest is accepted, reply with @peer goes out as mar
   const gs = bridge.state.guests.xiaozhou;
   assert.equal(gs.stats.replied, 1);
   assert.deepEqual(gs.recent.at(-1).text, '小鲸来消息了');
-  assert.equal(gs.recent.at(-1).senderLabel, '伙伴机器人');
+  assert.equal(gs.recent.at(-1).senderLabel, '小鲸');
   // 伙伴消息不设窗口、次数帽：连续十几条照收，主人发话也照收。
   assert.equal(bridge.handleMessage(groupMsg('第二条', { bot: true, senderId: 'fish-openid-00001', messageId: 'p2' }))[0].kind, 'queued');
+  assert.equal(bridge.state.guests.xiaozhou.recent.at(-1).senderLabel, '大肥鱼');
   for (let i = 3; i <= 14; i += 1) {
     const ev = bridge.handleMessage(groupMsg(`第${i}条`, { bot: true, senderId: i % 2 ? 'whale-openid-0001' : 'fish-openid-00001', messageId: `p${i}` }));
     assert.equal(ev[0].kind, 'queued', `第${i}条不应被限流`);
@@ -617,7 +618,7 @@ test('addressed flag for bot senders only with allowBotSender; peer prompt names
     guestConfig: { displayName: '小舟', peers: [{ name: '小鲸', openid: 'whale-openid-0001' }] },
     text: '在吗', fresh: false, fromName: '小鲸', fromPeer: true,
   });
-  assert.match(prompt, /伙伴机器人小鲸在群里 @ 你/);
+  assert.match(prompt, /小鲸在群里 @ 你/);
   assert.match(prompt, /@小鲸 或 @主人 会被桥转成真正的 @ 提及/);
   assert.match(prompt, /只输出【不回】/);
   assert.match(prompt, /【不@】或【不@某人】/);

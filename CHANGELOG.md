@@ -1,5 +1,17 @@
 # dsh-bots-chart 更新记录
 
+## 2.1.6（2026-12-31）
+
+- **大肥鱼主动群聊支持小灯**：`targets` 新增 `xiaodeng`（小灯），与 `peer`（小鲸）、`xiaozhou`（小舟）、`owner`（主人）可任意组合，真 @ 顺序固定为 小鲸 → 小舟 → 小灯 → 主人；`bots_chart_send` 参数/输出 schema、回执、`groupProactiveXiaodengAt` 计数同步。大肥鱼白名单 `allowedBotPeers` 加入小灯（大肥鱼视角 `openid`），普通回复和伙伴回复里的 `@小灯` 都会转成真 @，也能接收小灯 @ 它的消息并按原规则回 @。
+- **小鲸兼容层身份表扩充**：`dsh-qq-bots.compat.json` 增补 `@小灯`、`@主人`、`@silencejia`（小鲸视角的群 `member_openid`），重打兼容补丁后 renderer 的 `MENTIONS` 自动刷新；小鲸能在群里真 @ 小灯和主人。
+- **小灯联系人自动学习**：小灯桥原本就会把入站发送者记入自己视角的 `contacts.json`；大肥鱼成功真 @ 小灯后自动学会 `大肥鱼 → member_openid`，回复里的 `@大肥鱼`、`@小鲸`、`@小舟`、`@主人` 均可转真 @。
+- **测试**：`test/bots-chart.test.mjs` 增加 `xiaodeng` 目标、排序/缺 id 报错、普通回复 `@小灯` 转真 @ 的用例；全量 53 项通过。
+- **文档**：`README.md` / `README.en.md` 新增「如何适配不同的 Agent」章节（QQ 三条硬规则、四条接入路线、上线检查单）；`guest/README.md` 补 adapter 契约与接入新运行时的步骤；`compat/dsh-im-compat.example.json` 补全多伙伴占位示例。
+
+## 2.1.5（2026-12-31）
+
+- **客座机器人群聊上下文保留发言人名字（小舟反馈）**：`guest/core.mjs` 的最近群聊缓冲遇到 bot 消息时，不再一律写成「伙伴机器人」：先按 `peers` 身份表（该客座自身视角的 openid）匹配名字，其次用事件里的 QQ 昵称，都没有才退回「伙伴机器人」。Codex 提示里队友点名行也直接写名字（`小鲸在群里 @ 你：`），不再加泛称前缀。`guest.test.mjs` 覆盖小鲸/大肥鱼发言分别显示各自名字；全量 51 项通过。
+
 ## 2.1.4（2026-12-30）
 
 - **QQ 群客座机器人（小舟）能力补齐**：

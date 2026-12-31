@@ -1,5 +1,8 @@
 {
   "mentions": {
-    "@大肥鱼": "在这里填大肥鱼在小鲸机器人视角下的成员号 openid"
+    "@大肥鱼": "在这里填大肥鱼在该 dsh-im 机器人自己视角下的群 member_openid",
+    "@小舟": "在这里填小舟在该 dsh-im 机器人自己视角下的群 member_openid",
+    "@小灯": "在这里填小灯在该 dsh-im 机器人自己视角下的群 member_openid",
+    "@主人": "在这里填主人在该 dsh-im 机器人自己视角下的群 member_openid"
   }
 }

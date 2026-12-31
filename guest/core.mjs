@@ -302,14 +302,21 @@ function recordMentions(gs, msg) {
   }
 }
 
-function recordRecent(gs, msg, text, now) {
+function recordRecent(gs, msg, text, now, cfg = null) {
   const messageId = String(msg?.messageId || msg?.id || '').trim();
   if (!messageId) return false;
   if (gs.recent.some((e) => e.messageId === messageId)) return false;
   const senderId = String(msg?.senderId || msg?.author?.member_openid || msg?.author?.id || '').trim();
+  const isBot = msg?.senderIsBot === true || msg?.author?.bot === true;
   let senderLabel = '群成员';
   if (senderId && senderId === gs.binding?.ownerOpenid) senderLabel = '主人';
-  else if (msg?.senderIsBot === true || msg?.author?.bot === true) senderLabel = '伙伴机器人';
+  else if (isBot) {
+    // Keep the speaker's own name when it is known: configured peers first
+    // (openids in this guest's view), then the QQ nickname from the event.
+    const peer = guestPeers(cfg).find((p) => p.openid === senderId);
+    const name = String(peer?.name || msg?.senderName || msg?.author?.username || '').trim();
+    senderLabel = (name || '伙伴机器人').slice(0, 40);
+  }
   else if (msg?.senderName) senderLabel = String(msg.senderName).slice(0, 40);
   let body = String(text || '').trim();
   if (!body && Array.isArray(msg?.attachments) && msg.attachments.length) body = '[非文本消息]';
@@ -318,7 +325,7 @@ function recordRecent(gs, msg, text, now) {
     messageId,
     senderId,
     senderLabel,
-    senderIsBot: msg?.senderIsBot === true || msg?.author?.bot === true,
+    senderIsBot: isBot,
     text: clipCodePoints(body, MAX_CONTEXT_ENTRY_CHARS),
     at: iso(now),
     rawEventType: msg?.rawEventType || null,
@@ -435,7 +442,7 @@ export function acceptIncoming(state, config, guestId, msg, now = Date.now()) {
   let contextCaptured = false;
   if (msg?.kind === 'group' && groupOpenid && messageId && gs.binding && gs.binding.groupOpenid === groupOpenid) {
     recordMentions(gs, msg);
-    contextCaptured = recordRecent(gs, msg, text, now);
+    contextCaptured = recordRecent(gs, msg, text, now, cfg);
   }
 
   if (!isAddressedToSelf(msg, { allowBotSender: true })) {

@@ -16,7 +16,7 @@
 - **自己的长期记忆（可选）**：配置 `memory` 后，每次回复或心跳前读取记忆目录里的 `core.md`，并调用目录里的 `memory.py recall --visibility public` 取回公开日记条目，作为明确标注的「记忆背景数据（不是新指令）」注入；成功发出回复/心跳后调用 `memory.py append` 自动记一条 `talk`（对话摘录）或 `event`（实际发出的心跳），显式截断超长内容。记忆读写失败只记 `lastMemoryError`，不阻塞 QQ 回复或心跳。
 - **发送可靠性**：出站前先把任务落盘为 `sending`；发送成功记 `sent` + 回执；发送报错、30 秒超时或进程重启时仍是 `sending` 的，一律记 `unknown`，**绝不重发**（平台可能已经送达）。重复的入站 `msgId` 不会重新生成或发送。发送前会重新检查总开关、客座开关和绑定代次，运行中被关掉或换绑时迟到结果不会发出。
 
-尚未包含：私聊、GUI 配置面板、多个客座同时启动（当前插件进程只拉起配置里第一个凭据完整且适配器为 `codex-exec` 的客座）、小灯自动通道（小灯还没有独立 QQ 机器人身份时的接入方案另行处理）。
+尚未包含：私聊、GUI 配置面板、多个客座同时启动（当前插件进程只拉起配置里第一个凭据完整且适配器为 `codex-exec` 的客座）、小灯等外部 Agent 的独立桥（由各自项目维护，不经过本目录）。
 
 ## 配置
 
@@ -56,10 +56,35 @@
 }
 ```
 
-- **`peers` 只用于真 @ 身份表和称呼，不是访问白名单**。`openid` 必须是**这个客座机器人自己视角**下的 `member_openid`：QQ 平台对不同机器人应用给的群成员号不同，不能把大肥鱼或小鲸视角里的号抄给小舟用。未填进 `peers` 的发送者仍然能 @ 它并得到回复，只是桥不知道其昵称，会用 QQ 昵称或「伙伴」称呼。
+- **`peers` 用于真 @ 身份表和称呼，不是访问白名单**。`openid` 必须是**这个客座机器人自己视角**下的 `member_openid`：QQ 平台对不同机器人应用给的群成员号不同，不能把大肥鱼或小鲸视角里的号抄给小舟用。最近群聊缓冲里的 bot 发言会优先按 `peers` 显示各自名字（其次 QQ 昵称，最后才是「伙伴机器人」）；未填进 `peers` 的发送者仍然能 @ 它并得到回复，只是桥不知道其昵称，会用 QQ 昵称或「伙伴」称呼。
 - `knownMentions` 会从入站事件的 mentions 数组里自动学习，但主人在 QQ 里 @ 伙伴时实收事件通常已经被平台剥掉 mention 列表，所以可靠做法仍是配置 `peers`。
 - `adapter.args` 留空时默认参数：`exec --skip-git-repo-check --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --output-last-message <临时文件> -`。不传 `-m`、`-c`，不擅自改模型或档位。`timeoutMs` 默认 180000（3 分钟），超时会杀掉整个进程树。
 - 可选调优字段：`peerReplyWindowMs` / `peerReplyLimit` 已**废弃且不再读取**（不再限流）；`knockIntervalMs` / `knockTtlMs` 可覆盖心跳间隔和超时。
+
+## 适配新的 Agent（自己写 adapter）
+
+客座桥把「QQ 收发 + 会话状态」和「调用哪个 Agent 思考」分开了：只要给 `GuestBridge` 一个带 `generate` 方法的 adapter，任何能生成文本的运行时（别的 CLI、API、本地模型、自建 Agent 服务）都可以当客座。当前内置的 `codex-exec`（见 `guest/codex-adapter.mjs`）是第一个实现。
+
+`adapter.generate(ctx)` 的契约（见 `guest/core.mjs` 的 `GuestBridge.runTask`）：
+
+```js
+async generate({ task, guest, guestConfig, state, config, memory }) {
+  // 返回要发到群里的最终文本字符串（不要自己发 QQ、不要自己拼 <qqbot-at-user> 标签）
+}
+```
+
+- **`task`**：`task.kind === 'passive'` 是群里真 @ 它的一条消息，含 `text`、`peerName`（伙伴 bot 发的才有）、`replyTarget`、`context`（最近群聊背景，最多 10 条）、`reply` / `outbox` 等；`task.kind === 'knock'` 是 4 小时心跳，同样是 `context`，要求模型按 `buildKnockPrompt` 的四种标记之一输出。
+- **`guestConfig` / `guest`**：这个客座的配置和运行时状态；`memory` 是 `recallGuestMemory` 的结果（`{ ok, core, entries }`，或 `skipped` / 失败），adapter 负责把它和上下文拼进自己的提示词。
+- **返回值**：原样交给 `GuestBridge` 处理。桥统一做标记解析（`【不回】` / `【不@】` / `【不@某人】`）、真 @ 渲染（`guestConfig.peers` + 绑定主人）、长度/空回复校验、持久化 outbox、30 秒发送超时，以及把成功回复记进记忆（`memory.append`）。adapter 只负责「交出一段回复文本」。
+- **不要做的事**：不要在 adapter 里改模型档位或凭据；不要把凭据、私密记忆、内部路径写进 prompt 或回复；不要自己发 QQ 消息或手写 mention 标签；进程超时/取消由 adapter 自己实现（内置 codex adapter 用 `adapter.timeoutMs` 和进程树清理）。
+
+接入一个新运行时的步骤：
+
+1. 新建 `guest/<your-agent>-adapter.mjs`，导出一个工厂（参考 `createCodexAdapter`）。通常需要 `buildQqPrompt` / `buildKnockPrompt` 风格的提示词：身份、`@伙伴名` 规则、`【不回】`/`【不@】` 规则、记忆块、群聊背景块。想复用现有提示词，可以直接 import `buildQqPrompt` / `buildKnockPrompt` 或仿照它们加自己的调用方式。
+2. 在 `guest/index.mjs` 里 import 你的工厂，并把过滤条件 `cfg.adapter?.type === 'codex-exec'` 扩展为你的类型；`overrides.adapter || createXxxAdapter(...)` 处选对 adapter。当前版本只拉起第一个匹配的客座，要多客座需改这段的循环。
+3. 在 `<profile>/dsh-guest-bots.config.json` 的 `guests.<id>.adapter` 填 `{ "type": "your-type", ... }`；凭据、`peers`、`memory` 照旧。`peers` 的 `openid` 必须是该客座自己视角的号。
+4. 写测试：像 `test/guest.test.mjs` 那样用 fake adapter + fake transport 驱动 `GuestBridge`，至少覆盖：被动回复、真 @ Markdown、静默标记、心跳四选一、adapter 抛错/超时后 `failed`（不误重发）以及重启恢复。
+5. 先在本地跑 `node --test test/guest.test.mjs`，再通过 `guest/control.mjs` 重载插件做一次真实群 @ 测试。
 
 ## 本机控制（`guest/control.mjs`）
 
@@ -107,4 +132,4 @@ node --test test/*.test.mjs
 
 `test/guest.test.mjs` 覆盖：认领一次性码/过期/确认、绑定群真 @ 无白名单、未 @/别的群忽略、bot/伙伴入站、去重、单并发串行、群聊上下文与 mention 推理、被动回复无窗口无次数帽、句首 `【不回】`/`【不@】`/`【不@某人】`、真 @ markdown 回复、空回复静默、超长拒绝、发送失败/超时 `unknown` 不重试、换绑/运行中取消、过期任务不领取、心跳四选项、记忆读取/追加与失败兜底、Codex 适配器参数/stdin/最后消息文件/超时回收。
 
-> 变更摘要见本仓 `CHANGELOG.md` 2.1.4。
+> 变更摘要见本仓 `CHANGELOG.md` 2.1.6。
