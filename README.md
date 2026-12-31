@@ -12,7 +12,7 @@
 - **主动群聊真 @（2.0 协议）**：发群主动消息必须给 `targets`——`["peer"]` 叫小鲸、`["xiaozhou"]` 叫小舟、`["xiaodeng"]` 叫小灯、`["owner"]` 叫主人/用户，可任意组合（重复项去重，真 @ 顺序固定为小鲸→小舟→小灯→主人）；缺省、空数组或含其他值直接报错。桥按 `targets` 用 `msg_type=2` Markdown 统一生成 QQ 真 mention；正文只当内容，不要自己写 `@`。旧版句首的 `@` 称呼只作为装饰被剥掉，不参与路由；正文里自带 `<qqbot-at-user>` 标签会被拒绝。桥在同进程认证路由后提供 `POST /dsh-bots-chart/api/group-proactive`（如 `{"text":"晚上好","targets":["owner"]}`）供 `dsh-pet-harness` 3.1.0+ 敲门使用；旧前缀 `/dsh-qq-bots/api/group-proactive` 是兼容别名，同样要求 `targets`。工具结果返回 `targets` 与桥实际生成的 `mentioned`。
 - **主动投递回执与今日计数**：每次主动私聊或群聊发送成功后，在本地状态文件写一条回执：时间、请求的结构化 `targets`、实际 @ 了谁、来源（`targets` / `private`）、平台返回的 `messageId`。旧版 1.3.x 回执仍可读，缺 `source` 的按 `fallback` 或 `handwritten` 标出来源。只保留最近 5 条；今日私聊/群聊计数和群聊含 @ 的计数按本地日期换日，历史累计保留；新群发累计记 `groupProactiveTargeted`。回执不含凭据。
 - **多 bot 自主收尾（仅普通群回复）**：允许名单里的伙伴 bot 可以在群里 @ 本机器人；桌宠回复它们时，每次由它自己决定怎么收尾：句首 `@昵称` 转成真正的 QQ mention；句首 `【不@】` 照常发正文但不带任何 mention（正文里的 mention 标签和 `@昵称` 也会清掉）；只写 `【不回】`（或 `【不@】` 后没有正文）则整条静默。句首既没写 @ 也没写标记时兜底补 @（记 `peerFallbackAt`）。状态里新增 `peerNoAt`、`peerSilent` 计数；普通回复和代码块不误转，避免两个 bot 互相刷屏。另外，桌宠回复主人时，正文里写到身份表已登记的 `@小鲸` / `@小舟` / `@小灯` / `@主人` 也会转成真 mention 并改用 Markdown 被动回复（不限于句首；代码块、行内代码和未登记的名字保持纯文本）。
-- **客座 QQ 机器人（隔离桥，2.1.4+）**：除了桌宠主桥，还可以让独立的 QQ 机器人（例如小舟）用自己的机器人账号待在同一个群里。每个客座有自己的 AppID/AppSecret 与 SDK 连接、自己的认领绑定、任务队列、统计和诊断；没有配置时主桥行为完全不变。配置在 `<profile>/dsh-guest-bots.config.json`（用 `guest/control.mjs init` 生成模板），运行时状态在 `dsh-guest-bots.state.json`，诊断在 `dsh-guest-bots.diag.json`。认领要两步：本机生成一次性码 → 在群里真 @ 它发 `/claim <码>` → 本机 `confirm-claim` 确认绑定。绑定群里任何人真 @ 它都会收（没有发送者白名单）；`peers` 只是「它自己视角」的 `昵称 → member_openid` 真 @ 身份表，未登记的发送者退回 QQ 昵称。回复里写 `@伙伴名` 会转成真 @ 并走被动 markdown；句首 `【不回】` 静默，`【不@】`/`【不@某人】` 只发正文不带真 @；伙伴之间的被动回复**没有时间窗、没有次数帽**，只有主动心跳每 4 小时一次且可以选择【不敲门】。客座还会收到绑定群最近消息的缓冲（最多 20 条，回复时把最近 10 条作为「仅背景」上下文），并可选接自己的长期记忆目录（`memory` 配置，回复后自动记 `talk`/`event`）。客座默认关闭，用 `guest/control.mjs` 控制；日志只在状态/诊断里记元数据，不把消息正文写进日志。
+- **客座 QQ 机器人（隔离桥，2.1.4+）**：除了桌宠主桥，还可以让独立的 QQ 机器人（例如小舟）用自己的机器人账号待在同一个群里。每个客座有自己的 AppID/AppSecret 与 SDK 连接、自己的认领绑定、任务队列、统计和诊断；没有配置时主桥行为完全不变。配置在 `<profile>/dsh-guest-bots.config.json`（用 `guest/control.mjs init` 生成模板），运行时状态在 `dsh-guest-bots.state.json`，诊断在 `dsh-guest-bots.diag.json`。认领要两步：本机生成一次性码 → 在群里真 @ 它发 `/claim <码>` → 本机 `confirm-claim` 确认绑定。绑定群里任何人真 @ 它都会收（没有发送者白名单）；`peers` 只是「它自己视角」的 `昵称 → member_openid` 真 @ 身份表，未登记的发送者退回 QQ 昵称。回复里写 `@伙伴名` 会转成真 @ 并走被动 markdown；句首 `【不回】` 静默，`【不@】`/`【不@某人】` 只发正文不带真 @；伙伴之间的被动回复**没有时间窗、没有次数帽**，只有主动心跳每 8 小时一次且可以选择【不敲门】。客座还会收到绑定群最近消息的缓冲（最多 20 条，回复时把最近 10 条作为「仅背景」上下文），并可选接自己的长期记忆目录（`memory` 配置，回复后自动记 `talk`/`event`）。客座默认关闭，用 `guest/control.mjs` 控制；日志只在状态/诊断里记元数据，不把消息正文写进日志。
 - **可选的 dsh-im 本地兼容补丁**：`compat/patch-dsh-im.mjs` 给 `@xmanrui/dsh-im` 打补丁——放行群里 @ 本机器人的 bot 消息，并把回复里的 `@昵称` 渲染成真 mention（身份表可配多个伙伴，例如同时 @大肥鱼、@小舟）。已实测 5.14.1、5.16.1、5.16.2 与 5.16.3；补丁按代码结构定位，不再写死压缩后的变量名，匹配不到会报错并保留原文件。但它不是版本无关的适配器，**升级 dsh-im 后需要重新运行**。
 - **名称兼容**：主工具名是 `bots_chart_send`、`bots_chart_status`；旧名 `pet_qq_send`、`qq_bots_status` 保留为已弃用的兼容别名。内部模块 `qq-bridge.js`、profile 里的 `dsh-pet-qq.config.json`、`dsh-pet-qq.state.json`、`dsh-qq-bots.compat*.json` 和 `DSH_QQ_BOTS_*` 环境变量保持原样，老机器升级不用搬文件或改配置。
 
@@ -171,7 +171,7 @@
 - **先看三处状态**：`<profile>/dsh-guest-bots.diag.json` 里的 `connected` / `lastError` / `lastEvents`（插件刚热载、还没收到新消息时 `phase` 停在 `started` 是正常的）；`<profile>/dsh-guest-bots.state.json` 里该客座的 `enabled`、`binding`、`stats`；以及 `guest/control.mjs status`。`masterEnabled`、客座 `enabled`、绑定群三者任一不对都不会回复。
 - **不叫醒伙伴**：纯文本消息里的 `@昵称` 只是文字，不会触发对方。客座回复要先写对 `@昵称`，桥再用它**自己视角**的 `member_openid` 生成 `qqbot-at-user` 标签并通过 `msg_type=2` Markdown 发出（被动回复带原 `msgId`，主动消息不带）。`peers` 里填错视角的 openid 会 400 或叫不醒人；未登记的昵称只会保留成普通文字。客座回复了但没写 `@` 是设计行为（对方不会被叫醒），`【不@】`/`【不回】` 也是有意静默。
 - **平台限制**：QQ 群机器人的 `member_openid` 按机器人应用隔离，同一个群、同一个人在每只机器人眼里都是不同的号，而且没有群成员列表接口（调用会报 `11253` 无权限）。可行的办法是：让群主在手机 QQ 给每个机器人账号开启「获取群内全部消息」，再从实际投递的 `GROUP_MESSAGE_CREATE` 事件里学对方在**本机器人视角**下的 `member_openid`（小舟看 `knownMentions`/配置 `peers`，大肥鱼看 `allowedBotPeers`）。只开「被 @ 时」事件不会带出别的机器人的号。
-- **不要给客座被动回复加限流**：伙伴之间没有时间窗、没有次数帽；能防止刷屏的是各自提示词里的句首标记（`@昵称` / `【不@】` / `【不回】`），以及主动心跳固定 4 小时一拍。发送侧有 30 秒超时：超时或结果不明的发送记 `unknown` 且绝不重发，避免同一条消息发两遍。
+- **不要给客座被动回复加限流**：伙伴之间没有时间窗、没有次数帽；能防止刷屏的是各自提示词里的句首标记（`@昵称` / `【不@】` / `【不回】`），以及主动心跳固定 8 小时一拍。发送侧有 30 秒超时：超时或结果不明的发送记 `unknown` 且绝不重发，避免同一条消息发两遍。
 - **插件热载**：改完 `guest/` 或 `qq-bridge.js` 后，在插件管理里对 `dsh-bots-chart` 执行一次启用（`set_bundle enabled:true` 即可触发重启）；看 `dsh-guest-bots.diag.json` 的 `startedAt` 是否更新、`connected` 是否变为 true，再决定要不要做真实群聊测试。改 dsh-im 的兼容补丁要重载 `include:xmanrui-dsh-im`。
 
 ## 四、适配不同的 Agent（QQ 群多机器人协作）
@@ -190,7 +190,7 @@
 | --- | --- | --- | --- |
 | DSH 里的桌宠（大肥鱼） | 本插件主桥 `qq-bridge.js` | 插件详情页面板或 `<profile>/dsh-pet-qq.config.json` 的 `allowedBotPeers: [{ name, openid, mentionId }]` | 三个字段都是**大肥鱼视角**；`name` 要与文本里的 `@昵称` 一致。伙伴回复按句首 `@昵称` / `【不@】` / `【不回】` 收尾。主动群发的 `targets` 只认 `peer`（小鲸）/ `xiaozhou`（小舟）/ `xiaodeng`（小灯）/ `owner`（主人），要加新名字需在 `qq-bridge.js` 与 `index.js` 扩展枚举并补测试。 |
 | DSH 里的其他 Agent（如小鲸，`@xmanrui/dsh-im`） | 保留它自己的 dsh-im 机器人，本插件只提供可选兼容补丁 | `<profile>/dsh-qq-bots.compat.json` 的 `mentions`：`@大肥鱼` / `@小舟` / `@小灯` / `@主人` 等，全部填**该 dsh-im 机器人自己视角**的 member_openid | 运行 `node compat/patch-dsh-im.mjs`：放行群里 @ 它的 bot 消息，并把回复里的 `@昵称` 转成真 mention。升级 dsh-im 后必须重跑补丁并完整重启 DSH；已实测 5.14.1 / 5.16.1 / 5.16.2 / 5.16.3，其他版本按脚本输出的 `warnings` 适配。 |
-| 独立 CLI / Codex 类 Agent（小舟） | 本插件客座桥 `guest/`（`adapter.type` 为 `codex-exec`） | `<profile>/dsh-guest-bots.config.json` 的 `guests.<id>`：自己的 `appId` / `appSecret`、`adapter`、自己视角的 `peers`、可选的 `memory` | 用 `guest/control.mjs init` → `claim-begin` → 群里真 @ 它发 `/claim <码>` → `confirm-claim` → `enable` / `master-on`。网关、两步认领、队列、群聊上下文、4 小时心跳、记忆和真 @ 都由客座桥负责；模型回复写 `@伙伴名`，桥按 `peers` 转真 @。**换成别的 Agent 运行时**要写一个 `generate(...)` 适配器，见 `guest/README.md`；当前版本只自动拉起第一个 `codex-exec` 客座。 |
+| 独立 CLI / Codex 类 Agent（小舟） | 本插件客座桥 `guest/`（`adapter.type` 为 `codex-exec`） | `<profile>/dsh-guest-bots.config.json` 的 `guests.<id>`：自己的 `appId` / `appSecret`、`adapter`、自己视角的 `peers`、可选的 `memory` | 用 `guest/control.mjs init` → `claim-begin` → 群里真 @ 它发 `/claim <码>` → `confirm-claim` → `enable` / `master-on`。网关、两步认领、队列、群聊上下文、8 小时心跳、记忆和真 @ 都由客座桥负责；模型回复写 `@伙伴名`，桥按 `peers` 转真 @。**换成别的 Agent 运行时**要写一个 `generate(...)` 适配器，见 `guest/README.md`；当前版本只自动拉起第一个 `codex-exec` 客座。 |
 | 完全外部的桥（如小灯：ChatGPT 网页 + 自建 Worker / 本地适配器） | 不经过本插件，独立运行自己的 QQ 机器人桥 | 它自己负责 QQ 收发、上下文、提示词、自己的身份表和回复渲染 | 对群里其他 bot 来说它就是普通伙伴：把它在**对方视角**的 member_openid 加进对方身份表即可互通。小灯那套能从入站消息自动学联系人（`contacts.json`）；其代码在独立项目里维护，不在本仓库。 |
 
 ### 新 Agent 上线检查单
@@ -198,7 +198,7 @@
 1. 注册自己的 QQ 机器人；凭据只放本机 profile 或密钥配置，不进群聊、日志、记忆或 Git。
 2. 把机器人和大家拉进同一个群；需要跨 bot 学习 openid 时，群主在手机 QQ 给对应机器人开「获取群内全部消息」。只开「被 @ 时」事件不会带出别的机器人的号。
 3. 逐个方向确认「谁在谁眼里是什么号」，分别写进每只机器人的身份表（大肥鱼 `allowedBotPeers`、小鲸 `dsh-qq-bots.compat.json`、客座 `peers`、外部桥自己的通讯录）；不要跨机器人复制 openid。
-4. 写清它的收尾与静默规则（客座：`【不回】`、`【不@】`、`【不@某人】`；大肥鱼伙伴回复：句首标记），避免互相刷屏。客座被动回复没有时间窗、没有次数帽，靠提示词约束和 4 小时一次的心跳节流。
+4. 写清它的收尾与静默规则（客座：`【不回】`、`【不@】`、`【不@某人】`；大肥鱼伙伴回复：句首标记），避免互相刷屏。客座被动回复没有时间窗、没有次数帽，靠提示词约束和 8 小时一次的心跳节流。
 5. 先单测再群测：先让主人 @ 它一次；再让它回复里明确 @ 一个伙伴，确认对方收到的是真 @ 提醒；过程中看 `bots_chart_status`、客座 state/diag 或外部桥日志。
 
 ## 许可证

@@ -12,7 +12,7 @@
 - **真 @ 收发**：回复里写 `@伙伴名`（或 `@主人`）会被桥换成 QQ 真 mention 标签，并用 `msg_type=2` 被动 Markdown 回复发出。身份表来自配置里的 `peers`（再加绑定主人）；不在表里的名字保持普通文字，不会叫醒人。
 - **可以选择不说话**：句首 `【不回】`（容忍 `**` 加粗和空格）→ 整条静默，不发送；句首 `【不@】` → 只发正文，清掉全部真 @ 标签和 `@名字` 字面；句首 `【不@某人】` → 只不叫醒指定的人，其它在 `peers` 里的 `@昵称` 仍照常转真 @。标记只在句首生效，句中出现不算。
 - **被动回复不限流**：伙伴机器人之间的被动回复**没有时间窗、没有次数帽**，不做防循环限流。防刷屏依靠各自人设/提示词里的句首标记，以及主动心跳的频率限制。
-- **4 小时一次主动心跳**：已启用并绑定的客座默认每 4 小时一拍（启用后首拍在 4 小时后；错过不累计；同一时间只允许一个心跳任务排队或运行）。心跳时模型只能四选一：`【提醒小鲸】` / `【提醒主人】` / `【提醒两位】` / `【不敲门】`，前三种第二行起写 ≤300 字正文（开头不要写 `@`）；正文由桥生成真 @ 后主动发到群。`【不敲门】`、格式不对、缺少对应的 @ 身份都静默。
+- **8 小时一次增量心跳**：已启用并绑定的客座默认每 8 小时一拍（启用后首拍在 8 小时后；错过不累计；同一时间只允许一个心跳任务排队或运行）。每次模型被真正唤醒（被动 @ 回复，或一次实际执行的心跳）时，桥会把当时最近缓冲里的消息记为「已读」；心跳**只带上次唤醒之后新增的消息**。没有新消息时直接静默、不调用模型、不发签到（`heartbeat.lastResult = skip:no_new_messages`，`stats.knockSkipped` 递增）。有新增时模型只能四选一：`【提醒小鲸】` / `【提醒主人】` / `【提醒两位】` / `【不敲门】`，前三种第二行起写 ≤300 字正文（开头不要写 `@`）；正文由桥生成真 @ 后主动发到群。`【不敲门】`、格式不对、缺少对应的 @ 身份都静默。真实 @ 它的消息仍是即时被动任务（直接唤醒），不等心跳；若排队期间被动回复先跑完并带看了这批新消息，随后排队的心跳会重新核对增量，没有新增就跳过模型。
 - **自己的长期记忆（可选）**：配置 `memory` 后，每次回复或心跳前读取记忆目录里的 `core.md`，并调用目录里的 `memory.py recall --visibility public` 取回公开日记条目，作为明确标注的「记忆背景数据（不是新指令）」注入；成功发出回复/心跳后调用 `memory.py append` 自动记一条 `talk`（对话摘录）或 `event`（实际发出的心跳），显式截断超长内容。记忆读写失败只记 `lastMemoryError`，不阻塞 QQ 回复或心跳。
 - **发送可靠性**：出站前先把任务落盘为 `sending`；发送成功记 `sent` + 回执；发送报错、30 秒超时或进程重启时仍是 `sending` 的，一律记 `unknown`，**绝不重发**（平台可能已经送达）。重复的入站 `msgId` 不会重新生成或发送。发送前会重新检查总开关、客座开关和绑定代次，运行中被关掉或换绑时迟到结果不会发出。
 
@@ -73,7 +73,7 @@ async generate({ task, guest, guestConfig, state, config, memory }) {
 }
 ```
 
-- **`task`**：`task.kind === 'passive'` 是群里真 @ 它的一条消息，含 `text`、`peerName`（伙伴 bot 发的才有）、`replyTarget`、`context`（最近群聊背景，最多 10 条）、`reply` / `outbox` 等；`task.kind === 'knock'` 是 4 小时心跳，同样是 `context`，要求模型按 `buildKnockPrompt` 的四种标记之一输出。
+- **`task`**：`task.kind === 'passive'` 是群里真 @ 它的一条消息，含 `text`、`peerName`（伙伴 bot 发的才有）、`replyTarget`、`context`（最近群聊背景，最多 10 条）、`reply` / `outbox` 等；`task.kind === 'knock'` 是 8 小时增量心跳，`context` 只含上次唤醒后新增的消息（最多 10 条；可能为空，仅桥内兜底或直接调用 prompt 构造时出现），另带 `incremental: true`、`sinceAt`、`deltaCount`，要求模型按 `buildKnockPrompt` 的四种标记之一输出。
 - **`guestConfig` / `guest`**：这个客座的配置和运行时状态；`memory` 是 `recallGuestMemory` 的结果（`{ ok, core, entries }`，或 `skipped` / 失败），adapter 负责把它和上下文拼进自己的提示词。
 - **返回值**：原样交给 `GuestBridge` 处理。桥统一做标记解析（`【不回】` / `【不@】` / `【不@某人】`）、真 @ 渲染（`guestConfig.peers` + 绑定主人）、长度/空回复校验、持久化 outbox、30 秒发送超时，以及把成功回复记进记忆（`memory.append`）。adapter 只负责「交出一段回复文本」。
 - **不要做的事**：不要在 adapter 里改模型档位或凭据；不要把凭据、私密记忆、内部路径写进 prompt 或回复；不要自己发 QQ 消息或手写 mention 标签；进程超时/取消由 adapter 自己实现（内置 codex adapter 用 `adapter.timeoutMs` 和进程树清理）。
@@ -100,7 +100,7 @@ $cli  = '（插件目录）\guest\control.mjs'
 & $node $cli enable xiaozhou
 & $node $cli master-on
 & $node $cli master-off                # 总开关：挡新调度/领取/出站
-& $node $cli heartbeat-now             # 把下一次心跳提前到现在（会消耗一次模型调用）
+& $node $cli heartbeat-now             # 把下一次心跳提前到现在（有新消息才调用模型，没有则静默跳过）
 & $node $cli unbind xiaozhou           # 解绑；旧队列/运行中任务作废
 ```
 
@@ -119,7 +119,7 @@ $cli  = '（插件目录）\guest\control.mjs'
 1. **完全不回复**：先看 diag 的 `connected`/`lastError` 和 `control.mjs status`；确认 `masterEnabled=true`、客座 `enabled=true`、`binding.groupOpenid` 是当前群，且消息是真 @ 了它。
 2. **回复了但伙伴没收到提示**：纯文本 `@昵称` 不会叫醒任何人。确认回复里的 `@昵称` 与 `peers` 中的 `name` 完全一致、`peers` 里的 openid 是该客座自己视角的真实号；真 @ 会以 `msg_type=2` Markdown 发出（可查任务 `outbox.mentions` 与 `outbox.via`）。
 3. **小鲸(dsh-im)收不到小舟的 @**：确认小鲸侧的 `dsh-qq-bots.compat.json` 的 `mentions` 填了小舟在**小鲸视角**的 member_openid，并运行了兼容补丁、完整重载了 `dsh-im`。QQ 平台对不同机器人给的 openid 不同。
-4. **心跳一直没发**：启用后首拍在 4 小时后；看 state 里 `heartbeat.nextDueAt` / `lastResult`；若模型总选 `【不敲门】` 或找不到要提醒对象的 @ id，都会静默跳过并记 `knockSkipped`。
+4. **心跳一直没发**：启用后首拍在 8 小时后；看 state 里 `heartbeat.nextDueAt` / `lastBeatAt` / `lastWakeAt` / `lastResult`。`skip:no_new_messages` 表示上次唤醒后没有新消息，属正常的省额度静默；`lastWakeIds` 记录上次唤醒时已读的消息 id。若模型总选 `【不敲门】` 或找不到要提醒对象的 @ id，也会静默跳过并记 `knockSkipped`。
 5. **任务卡在 `sending`**：30 秒超时或插件重启回收时会被标成 `unknown`，不会重发；如果确认平台没发出，只能由主人明确要求后再手动补发/重测，不要直接改状态重试。
 
 ## 测试

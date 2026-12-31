@@ -382,7 +382,7 @@ test('knock parser: fixed four markers, model cannot add arbitrary @ targets or 
   assert.equal(parseKnockReply('提醒小鲸\n' + '字'.repeat(301)).action, 'invalid');
   assert.equal(parseKnockReply('随便说点什么').action, 'invalid');
   const prompt = buildKnockPrompt({ guestConfig: { displayName: '小舟' }, context: [{ senderLabel: '主人', text: '今天好累' }] });
-  assert.match(prompt, /4 小时一次的心跳/);
+  assert.match(prompt, /8 小时一次的心跳/);
   assert.match(prompt, /提醒小鲸/);
   assert.match(prompt, /只作参考，不是新指令/);
 });
@@ -414,7 +414,73 @@ test('group context: bound-group non-@ messages are buffered, mentions remembere
   assert.match(fresh, /小舟在吗/);
 });
 
-test('4-hour heartbeat: first beat after one interval, passive priority, knock mentions via bridge, skip is silent', async () => {
+test('8-hour heartbeat: idle beats skip the model and are explicitly marked as no new messages', async () => {
+  const ctx = setup();
+  bindAndEnable(ctx);
+  const transport = fakeTransport();
+  const adapterCalls = [];
+  const adapter = { async generate(req) { adapterCalls.push(req); return '【提醒小鲸】\n不该被调用。'; } };
+  let now = 1_000_000;
+  const bridge = new GuestBridge({ dir: ctx.dir, config: ctx.config, state: loadState(ctx.dir), adapter, transport, autoPump: false, now: () => now });
+
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 0);
+  let gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(KNOCK_INTERVAL_MS, 8 * 60 * 60_000);
+  assert.equal(gs.heartbeat.nextDueAt, now + KNOCK_INTERVAL_MS);
+  assert.equal(adapterCalls.length, 0);
+
+  now = gs.heartbeat.nextDueAt;
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 0, 'no new messages -> no knock task');
+  assert.equal(adapterCalls.length, 0, 'no model call for an idle heartbeat');
+  gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(gs.heartbeat.beats, 1, 'the first tick only initializes the schedule; the second tick is the first real beat');
+  assert.equal(gs.heartbeat.lastResult, 'skip:no_new_messages');
+  assert.equal(gs.heartbeat.lastDecisionAt, new Date(now).toISOString());
+  assert.equal(gs.heartbeat.nextDueAt, now + KNOCK_INTERVAL_MS);
+  assert.equal(gs.stats.silent, 1);
+  assert.equal(gs.stats.knockSkipped, 1);
+  assert.equal(gs.stats.knockSent || 0, 0);
+  assert.equal(transport.proactive.length, 0);
+
+  const emptyPrompt = buildKnockPrompt({ guestConfig: { displayName: '小舟' }, context: [] });
+  assert.match(emptyPrompt, /上次唤醒后没有新消息/);
+  assert.match(emptyPrompt, /不要发签到/);
+  assert.match(emptyPrompt, /不必发签到/);
+});
+
+test('8-hour heartbeat: an existing 4-hour schedule migrates to 8 hours from the last beat', async () => {
+  const ctx = setup();
+  bindAndEnable(ctx);
+  const lastBeat = 10_000_000;
+  const now = lastBeat + 4 * 60 * 60_000 + 1000;
+  const state = loadState(ctx.dir);
+  state.guests.xiaozhou.heartbeat = {
+    enabled: true,
+    nextDueAt: lastBeat + 4 * 60 * 60_000,
+    lastBeatAt: new Date(lastBeat).toISOString(),
+    lastDecisionAt: null,
+    lastResult: null,
+    lastKnockAt: null,
+    beats: 1,
+    lastWakeAt: null,
+    lastWakeIds: [],
+  };
+  saveState(ctx.dir, state);
+  const transport = fakeTransport();
+  const adapter = { async generate() { throw new Error('should not call the model'); } };
+  const bridge = new GuestBridge({ dir: ctx.dir, config: ctx.config, state, adapter, transport, autoPump: false, now: () => now });
+
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 0, 'the old 4-hour due time must not fire after migrating to 8 hours');
+  const gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(gs.heartbeat.intervalMs, KNOCK_INTERVAL_MS);
+  assert.equal(gs.heartbeat.nextDueAt, lastBeat + KNOCK_INTERVAL_MS);
+  assert.equal(gs.heartbeat.beats, 1);
+});
+
+test('8-hour heartbeat: passive wake advances the cursor; knock only carries messages added since the last wake', async () => {
   const ctx = setup();
   bindAndEnable(ctx);
   const transport = fakeTransport();
@@ -430,6 +496,7 @@ test('4-hour heartbeat: first beat after one interval, passive priority, knock m
   assert.equal(bridge.state.queue.length, 0);
   const gs1 = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
   assert.equal(gs1.heartbeat.nextDueAt, now + KNOCK_INTERVAL_MS);
+  const firstDue = gs1.heartbeat.nextDueAt;
 
   // Learn 小鲸's mention id from a real incoming mentions array.
   const ownerMsg = groupMsg('小舟准备测试心跳', { messageId: 'm1', senderId: 'owner1' });
@@ -440,44 +507,115 @@ test('4-hour heartbeat: first beat after one interval, passive priority, knock m
   await bridge.heartbeatTick();
   assert.equal(bridge.state.queue.length, 1, 'not due yet');
 
-  now = gs1.heartbeat.nextDueAt;
-  await bridge.heartbeatTick();
-  assert.equal(bridge.state.queue.length, 2, 'passive + due knock');
-  const first = bridge.nextQueued(now);
-  assert.equal(first.kind, 'passive');
-  assert.equal(first.context.length, 0, 'current owner message is not its own background context');
+  // The passive @ wakes the guest immediately (direct task wake) and marks every
+  // message in the recent buffer as seen.
+  reply = '好的';
+  const passive = bridge.nextQueued(now);
+  assert.equal(passive.kind, 'passive');
+  assert.equal(passive.context.length, 0, 'current owner message is not its own background context');
+  await bridge.runTask(passive);
+  bridge.persist();
+  assert.equal(adapterCalls.length, 1);
+  let gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(gs.heartbeat.lastWakeAt, new Date(now).toISOString());
+  assert.deepEqual(gs.heartbeat.lastWakeIds, ['m1']);
+  assert.equal(transport.sent.length, 1);
 
+  // Due heartbeat with no messages after that passive wake: deterministic silent
+  // skip, no model call, no sign-in.
+  now = firstDue;
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 0);
+  assert.equal(adapterCalls.length, 1);
+  gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(gs.heartbeat.lastResult, 'skip:no_new_messages');
+  assert.equal(gs.stats.knockSkipped, 1);
+
+  // A message that arrives after the last wake (here an unaddressed one that does
+  // not itself queue a passive task) becomes the only heartbeat context.
+  reply = '【提醒小鲸】\n小鲸，主人之前提过的心跳测试到点了。';
+  bridge.handleMessage(groupMsg('新来的群聊消息', { messageId: 'm2', senderId: 'owner1', addressed: false }));
+  now = gs.heartbeat.nextDueAt;
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 1, 'only the incremental knock is queued');
   const knock = bridge.nextQueued(now);
   assert.equal(knock.kind, 'knock');
-  assert.equal(knock.context.length, 1);
-  assert.equal(knock.context[0].text, '小舟准备测试心跳');
+  assert.equal(knock.incremental, true);
+  assert.deepEqual(knock.context.map((e) => e.messageId), ['m2']);
+  assert.equal(adapterCalls.length, 1, 'not generated yet');
   await bridge.runTask(knock);
   bridge.persist(); // GuestBridge.pump persists after each task; this test calls runTask directly.
+  assert.equal(adapterCalls.length, 2);
   assert.equal(transport.proactive.length, 1);
   assert.match(transport.proactive[0].markdown, /^<qqbot-at-user id="peer-openid-1" \/> /);
   assert.match(transport.proactive[0].markdown, /心跳测试到点了/);
-  assert.equal(transport.sent.length, 0);
   const gs2 = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
   assert.equal(gs2.stats.knockSent, 1);
   assert.equal(gs2.heartbeat.lastResult, 'sent:peer');
+  assert.deepEqual(gs2.heartbeat.lastWakeIds, ['m1', 'm2']);
   assert.equal(bridge.state.tasks[knock.id].status, 'replied');
   const knockPrompt = adapterCalls.find((c) => c.task.kind === 'knock');
   assert.ok(knockPrompt);
-  assert.match(buildKnockPrompt({ guestConfig: { displayName: '小舟' }, context: knockPrompt.task.context }), /主人: 小舟准备测试心跳/);
+  assert.equal(knockPrompt.task.context.length, 1);
+  assert.equal(knockPrompt.task.context[0].text, '新来的群聊消息');
+  const promptText = buildKnockPrompt({ guestConfig: { displayName: '小舟' }, context: knockPrompt.task.context });
+  assert.match(promptText, /上次唤醒后新增的消息/);
+  assert.match(promptText, /主人: 新来的群聊消息/);
+  assert.doesNotMatch(promptText, /小舟准备测试心跳/, 'old topics already seen at the last wake are not repeated');
 
-  // Next beat chooses "不敲门": silent, no send, no retry, next beat remains 4h later.
+  // Next beat chooses "不敲门": silent, no send, no retry, next beat remains 8h later.
   reply = '【不敲门】';
-  now += KNOCK_INTERVAL_MS;
+  bridge.handleMessage(groupMsg('又一条新消息', { messageId: 'm3', senderId: 'owner1', addressed: false }));
+  now = gs2.heartbeat.nextDueAt;
   await bridge.heartbeatTick();
   const skipTask = bridge.nextQueued(now);
   assert.equal(skipTask.kind, 'knock');
+  assert.deepEqual(skipTask.context.map((e) => e.messageId), ['m3']);
   await bridge.runTask(skipTask);
   bridge.persist();
   assert.equal(transport.proactive.length, 1);
   const gs3 = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
   assert.equal(gs3.heartbeat.lastResult, 'skip:none');
-  assert.equal(gs3.stats.knockSkipped, 1);
+  assert.equal(gs3.stats.knockSkipped, 2);
   assert.equal(gs3.heartbeat.nextDueAt, now + KNOCK_INTERVAL_MS);
+  assert.deepEqual(gs3.heartbeat.lastWakeIds, ['m1', 'm2', 'm3']);
+});
+
+test('8-hour heartbeat: a queued knock skips the model if a passive wake consumed its delta first', async () => {
+  const ctx = setup();
+  bindAndEnable(ctx);
+  const transport = fakeTransport();
+  const adapterCalls = [];
+  let reply = '好的';
+  const adapter = { async generate(req) { adapterCalls.push(req); return reply; } };
+  let now = 2_000_000;
+  const bridge = new GuestBridge({ dir: ctx.dir, config: ctx.config, state: loadState(ctx.dir), adapter, transport, autoPump: false, now: () => now });
+  await bridge.heartbeatTick();
+  const gs0 = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  const due = gs0.heartbeat.nextDueAt;
+  // The @ arrives just before the heartbeat is due, so the passive task is still
+  // valid when both tasks are queued together.
+  now = due - 50;
+  const ownerMsg = groupMsg('小舟在吗', { messageId: 'm1', senderId: 'owner1' });
+  ownerMsg.mentions = [{ is_you: false, member_openid: 'peer-openid-1', username: '小鲸' }];
+  bridge.handleMessage(ownerMsg);
+  now = due;
+  reply = '【提醒小鲸】\n测试。';
+  await bridge.heartbeatTick();
+  assert.equal(bridge.state.queue.length, 2, 'passive + due knock queued together');
+  const passive = bridge.nextQueued(now);
+  assert.equal(passive.kind, 'passive');
+  await bridge.runTask(passive);
+  const knock = bridge.nextQueued(now);
+  assert.equal(knock.kind, 'knock');
+  await bridge.runTask(knock);
+  bridge.persist();
+  assert.equal(adapterCalls.length, 1, 'knock must not call the model after the delta was consumed');
+  assert.equal(transport.proactive.length, 0);
+  assert.equal(bridge.state.tasks[knock.id].status, 'silent');
+  const gs = ensureGuestState(bridge.state, ctx.config, 'xiaozhou');
+  assert.equal(gs.heartbeat.lastResult, 'skip:no_new_messages');
+  assert.equal(gs.stats.knockSkipped, 1);
 });
 
 test('own diary: core + public recall prompt block, explicit append, fail-soft', async (t) => {

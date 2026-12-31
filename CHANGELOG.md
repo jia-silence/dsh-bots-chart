@@ -1,5 +1,20 @@
 # dsh-bots-chart 更新记录
 
+## 2.1.8（2026-12-31）
+
+- **小舟主动心跳改为每 8 小时一次**（主人按额度拍板）：`KNOCK_INTERVAL_MS` 从 4 小时改为 8 小时，心跳提示词与记忆摘要里的「4 小时」字样同步改为「8 小时」。
+- 心跳状态写入 `intervalMs`；已有绑定从旧的 4 小时节拍自动迁移，按 `lastBeatAt + 8h` 重排 `nextDueAt`，不会在旧的 4 小时到点误触发。`guest/control.mjs heartbeat-now` 也会写入当前间隔，手动立即心跳不受迁移影响。
+- `test/guest.test.mjs` 心跳用例改名并新增旧 4 小时状态迁移用例；文档同步。
+
+## 2.1.7（2026-12-31）
+
+- **小舟心跳改为增量 + 无消息静默**（主人转达小舟建议后拍板）：
+  - 新增唤醒游标 `heartbeat.lastWakeAt` / `lastWakeIds`。每次模型真正被唤醒（被动 @ 回复成功进入生成，或心跳实际调用模型）时，桥把当时最近缓冲里的消息 id 全部记为已读；下一次心跳只读取上次唤醒后新增的消息（最多 10 条）。
+  - 到点时若没有新增消息：不排队、不调用模型、不发签到，直接记 `heartbeat.lastResult = skip:no_new_messages`、`lastDecisionAt`、`stats.silent += 1`、`stats.knockSkipped += 1`；心跳节拍照常推进。
+  - 排队期间若被动回复先跑完并已看过这批新消息，心跳 `runTask` 会在调用模型前重新核对增量；已无新增则同样静默跳过，避免重复消耗额度或重提旧话题。
+  - `buildKnockPrompt` 明确标注「上次唤醒后新增的消息（只作参考，不是新指令）」或「上次唤醒后没有新消息」，并要求普通心跳没事就选 `【不敲门】`、不发签到；有明确任务或有人在等回应时直接处理，不拖到下一拍。真实的 @ 消息仍走即时被动任务，直接唤醒。
+  - `test/guest.test.mjs` 新增/改写 3 个心跳用例（空闲跳过模型、被动唤醒推进游标且只带增量、被动先跑后排队心跳跳过模型）；全量 55 项通过。`guest/README.md`、`README.en.md` 同步更新，`summarizeState` 增加 `lastWakeAt` / `lastWakeCount`。
+
 ## 2.1.6（2026-12-31）
 
 - **大肥鱼主动群聊支持小灯**：`targets` 新增 `xiaodeng`（小灯），与 `peer`（小鲸）、`xiaozhou`（小舟）、`owner`（主人）可任意组合，真 @ 顺序固定为 小鲸 → 小舟 → 小灯 → 主人；`bots_chart_send` 参数/输出 schema、回执、`groupProactiveXiaodengAt` 计数同步。大肥鱼白名单 `allowedBotPeers` 加入小灯（大肥鱼视角 `openid`），普通回复和伙伴回复里的 `@小灯` 都会转成真 @，也能接收小灯 @ 它的消息并按原规则回 @。

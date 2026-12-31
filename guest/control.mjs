@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {
   defaultProfileDir, ensureConfig, loadConfig, loadState, saveState,
-  ensureGuestState, beginClaim, confirmClaim, unbind, summarizeState,
+  ensureGuestState, beginClaim, confirmClaim, unbind, summarizeState, KNOCK_INTERVAL_MS,
 } from './core.mjs';
 
 function usage() {
@@ -79,10 +79,12 @@ switch (command) {
       gs.heartbeat = {
         enabled: true, nextDueAt: now, lastBeatAt: null,
         lastDecisionAt: null, lastResult: null, lastKnockAt: null, beats: 0,
+        intervalMs: KNOCK_INTERVAL_MS,
       };
     } else {
       gs.heartbeat.enabled = true;
       gs.heartbeat.nextDueAt = now;
+      gs.heartbeat.intervalMs = KNOCK_INTERVAL_MS;
     }
     saveState(dir, state);
     out({ ok: true, guestId, heartbeat: gs.heartbeat, note: 'live bridge picks this up on its next heartbeat check (within 15s)' });

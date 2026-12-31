@@ -20,7 +20,7 @@ export const MAX_TASKS = 500;
 export const MAX_RECENT_MESSAGES = 20;
 export const MAX_CONTEXT_MESSAGES = 10;
 export const MAX_CONTEXT_ENTRY_CHARS = 300;
-export const KNOCK_INTERVAL_MS = 4 * 60 * 60_000;
+export const KNOCK_INTERVAL_MS = 8 * 60 * 60_000;
 export const KNOCK_TTL_MS = 15 * 60_000;
 export const MAX_KNOCK_CHARS = 300;
 // A QQ send that never settles must not leave the task stuck in "sending" forever.
@@ -335,7 +335,48 @@ function recordRecent(gs, msg, text, now, cfg = null) {
 }
 
 /**
- * Parse a 4-hour guest heartbeat answer. The model chooses one of four fixed
+ * Heartbeat wake cursor. A "wake" is any time the guest's model is actually
+ * invoked (a passive @ reply or a heartbeat knock). Every message present in the
+ * recent buffer at that moment counts as seen; only messages that arrive after
+ * the last wake are handed to the next heartbeat. This keeps old topics from
+ * being re-read and lets an idle heartbeat skip the model entirely.
+ */
+export function ensureHeartbeatShape(gs, now, intervalMs = KNOCK_INTERVAL_MS) {
+  const hb = gs.heartbeat && typeof gs.heartbeat === 'object' ? gs.heartbeat : (gs.heartbeat = {});
+  if (typeof hb.enabled !== 'boolean') hb.enabled = true;
+  if (!Number.isFinite(hb.nextDueAt)) hb.nextDueAt = now + intervalMs;
+  // Keep the cadence in state so a change to the configured interval (e.g. 4h -> 8h)
+  // takes effect on an existing binding without waiting for the old due time.
+  if (hb.intervalMs !== intervalMs) {
+    const lastBeat = Date.parse(hb.lastBeatAt || '');
+    if (Number.isFinite(lastBeat)) hb.nextDueAt = lastBeat + intervalMs;
+    else if (hb.nextDueAt > now + intervalMs) hb.nextDueAt = now + intervalMs;
+    hb.intervalMs = intervalMs;
+  }
+  if (hb.lastBeatAt === undefined) hb.lastBeatAt = null;
+  if (hb.lastDecisionAt === undefined) hb.lastDecisionAt = null;
+  if (hb.lastResult === undefined) hb.lastResult = null;
+  if (hb.lastKnockAt === undefined) hb.lastKnockAt = null;
+  if (typeof hb.beats !== 'number') hb.beats = 0;
+  if (!Array.isArray(hb.lastWakeIds)) hb.lastWakeIds = [];
+  if (hb.lastWakeAt === undefined) hb.lastWakeAt = null;
+  return hb;
+}
+
+export function newMessagesSinceWake(gs) {
+  const seen = new Set(Array.isArray(gs?.heartbeat?.lastWakeIds) ? gs.heartbeat.lastWakeIds : []);
+  return (gs?.recent || []).filter((e) => !seen.has(e.messageId)).map((e) => ({ ...e }));
+}
+
+export function markGuestAwake(gs, now, intervalMs = KNOCK_INTERVAL_MS) {
+  const hb = ensureHeartbeatShape(gs, now, intervalMs);
+  hb.lastWakeAt = iso(now);
+  hb.lastWakeIds = (gs.recent || []).map((e) => e.messageId).slice(-MAX_RECENT_MESSAGES);
+  return hb;
+}
+
+/**
+ * Parse a guest heartbeat answer. The model chooses one of four fixed
  * decisions; the bridge (not the model) maps it to fixed mention targets.
  */
 export function parseKnockReply(raw) {
@@ -682,7 +723,7 @@ export class GuestBridge {
   }
 
   /**
-   * 4-hour heartbeat scheduler. First beat is one full interval after the guest
+   * 8-hour heartbeat scheduler. First beat is one full interval after the guest
    * is enabled/bound; missed beats are not accumulated. Only one knock task per
    * guest may wait/run at a time. The persisted nextDueAt keeps cadence across restarts.
    */
@@ -696,23 +737,29 @@ export class GuestBridge {
       const cfg = this.config.guests[guestId];
       if (!cfg?.appId || !cfg?.appSecret) continue;
       const gs = ensureGuestState(this.state, this.config, guestId);
-      if (!gs.heartbeat || typeof gs.heartbeat !== 'object') {
-        gs.heartbeat = {
-          enabled: true, nextDueAt: now + this.knockIntervalMs, lastBeatAt: null,
-          lastDecisionAt: null, lastResult: null, lastKnockAt: null, beats: 0,
-        };
-        changed = true;
-      }
+      const hadHeartbeat = Boolean(gs.heartbeat && typeof gs.heartbeat === 'object' && Number.isFinite(gs.heartbeat.nextDueAt));
+      const hb = ensureHeartbeatShape(gs, now, this.knockIntervalMs);
+      if (!hadHeartbeat) changed = true;
       if (!this.state.masterEnabled || !gs.enabled || !gs.binding) continue;
       if (this.transport && this.transport.connected === false) continue;
-      if (now < gs.heartbeat.nextDueAt) continue;
-      gs.heartbeat.nextDueAt = now + this.knockIntervalMs;
-      gs.heartbeat.lastBeatAt = iso(now);
-      gs.heartbeat.beats = (gs.heartbeat.beats || 0) + 1;
+      if (now < hb.nextDueAt) continue;
+      hb.nextDueAt = now + this.knockIntervalMs;
+      hb.lastBeatAt = iso(now);
+      hb.beats = (hb.beats || 0) + 1;
       changed = true;
       const activeKnock = Object.values(this.state.tasks).some((t) => t.guestId === guestId && t.kind === 'knock' && ['queued', 'running', 'sending'].includes(t.status));
       if (activeKnock) {
-        gs.heartbeat.lastResult = 'skipped_previous_active';
+        hb.lastResult = 'skipped_previous_active';
+        continue;
+      }
+      // Incremental heartbeat: only messages after the last wake are new. With
+      // nothing new, stay silent without spending a model call (no sign-in).
+      const delta = newMessagesSinceWake(gs);
+      if (!delta.length) {
+        hb.lastDecisionAt = iso(now);
+        hb.lastResult = 'skip:no_new_messages';
+        gs.stats.silent += 1;
+        gs.stats.knockSkipped = (gs.stats.knockSkipped || 0) + 1;
         continue;
       }
       const taskId = `k_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -727,7 +774,9 @@ export class GuestBridge {
         groupOpenid: gs.binding.groupOpenid,
         senderOpenid: gs.binding.ownerOpenid,
         text: '',
-        context: (gs.recent || []).slice(-MAX_CONTEXT_MESSAGES).map((e) => ({ ...e })),
+        incremental: true,
+        sinceAt: hb.lastWakeAt || null,
+        context: delta.slice(-MAX_CONTEXT_MESSAGES).map((e) => ({ ...e })),
       };
       this.state.tasks[taskId] = task;
       this.state.queue.push(taskId);
@@ -773,12 +822,34 @@ export class GuestBridge {
 
     task.status = 'running';
     task.startedAt = iso(now);
-    // Refresh the context snapshot right before the model runs. Never include the
-    // message currently being answered in its own background context.
-    task.context = (gs.recent || [])
-      .filter((e) => !task.replyTarget || e.messageId !== task.replyTarget.msgId)
-      .slice(-MAX_CONTEXT_MESSAGES)
-      .map((e) => ({ ...e }));
+    if (task.kind === 'knock') {
+      // Recompute the delta right before the model runs: a passive reply may have
+      // just woken the guest and consumed the messages this knock was queued for.
+      const hb = ensureHeartbeatShape(gs, now, this.knockIntervalMs);
+      const delta = newMessagesSinceWake(gs);
+      if (!delta.length) {
+        gs.stats.silent += 1;
+        gs.stats.knockSkipped = (gs.stats.knockSkipped || 0) + 1;
+        hb.lastDecisionAt = iso(now);
+        hb.lastResult = 'skip:no_new_messages';
+        finishTask(this.state, task, 'silent', now, { knockDecision: 'none', reason: 'no_new_messages' });
+        this.persist();
+        return;
+      }
+      task.context = delta.slice(-MAX_CONTEXT_MESSAGES).map((e) => ({ ...e }));
+      task.incremental = true;
+      task.sinceAt = hb.lastWakeAt || null;
+      task.deltaCount = task.context.length;
+      markGuestAwake(gs, now, this.knockIntervalMs);
+    } else {
+      // Refresh the context snapshot right before the model runs. Never include the
+      // message currently being answered in its own background context.
+      task.context = (gs.recent || [])
+        .filter((e) => !task.replyTarget || e.messageId !== task.replyTarget.msgId)
+        .slice(-MAX_CONTEXT_MESSAGES)
+        .map((e) => ({ ...e }));
+      markGuestAwake(gs, now, this.knockIntervalMs);
+    }
     // Load the guest's own memory (core.md + public diary recall) BEFORE the model
     // runs. Fail-soft: a missing/broken memory directory must not block QQ replies.
     let memory = null;
@@ -887,7 +958,7 @@ export class GuestBridge {
       const target = { scope: 'group', targetId: task.groupOpenid };
 
       // Persist the intent BEFORE sending. A heartbeat knock is never retried: a
-      // failure after this point is `unknown` and waits for the next 4-hour beat.
+      // failure after this point is `unknown` and waits for the next beat.
       task.status = 'sending';
       task.knock = { decision: parsed.decision, targets: parsed.targets, body: parsed.body };
       task.reply = markdown;
@@ -915,8 +986,8 @@ export class GuestBridge {
         });
         const diary = await appendGuestDiary(cfg, {
           kind: 'event',
-          text: `4小时心跳：${parsed.decision === 'peer' ? '提醒小鲸' : parsed.decision === 'owner' ? '提醒主人' : '提醒两位'}：${parsed.body}`,
-          source: 'QQ客座桥·4小时心跳',
+          text: `8小时心跳：${parsed.decision === 'peer' ? '提醒小鲸' : parsed.decision === 'owner' ? '提醒主人' : '提醒两位'}：${parsed.body}`,
+          source: 'QQ客座桥·8小时心跳',
           visibility: 'public',
           tags: ['heartbeat', 'qq'],
         });
@@ -1065,6 +1136,8 @@ export function summarizeState(config, state) {
         lastDecisionAt: gs.heartbeat.lastDecisionAt || null,
         lastResult: gs.heartbeat.lastResult || null,
         lastKnockAt: gs.heartbeat.lastKnockAt || null,
+        lastWakeAt: gs.heartbeat.lastWakeAt || null,
+        lastWakeCount: Array.isArray(gs.heartbeat.lastWakeIds) ? gs.heartbeat.lastWakeIds.length : 0,
         beats: gs.heartbeat.beats || 0,
       } : null,
       stats: gs?.stats || null,
