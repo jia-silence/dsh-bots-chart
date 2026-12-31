@@ -23,8 +23,8 @@ import {
 } from '../index.js';
 import { createProactiveHandler, LEGACY_PROACTIVE_ROUTE, PROACTIVE_ROUTE, registerProactiveRoute } from '../proactive-api.js';
 
-const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'D3990D13DA03965738551ED100504EBE' };
-const MENTION = '<qqbot-at-user id="D3990D13DA03965738551ED100504EBE" />';
+const PEER = { name: '小鲸', openid: 'OPENID_XIAOJING', mentionId: 'AAAA1111BBBB2222CCCC3333DDDD4444' };
+const MENTION = '<qqbot-at-user id="AAAA1111BBBB2222CCCC3333DDDD4444" />';
 const OWNER_ID = 'OWNER_MEMBER_OPENID';
 const OWNER_TAG = `<qqbot-at-user id="${OWNER_ID}" />`;
 
@@ -122,20 +122,20 @@ test('主动群消息请求：走 msg_type=2 Markdown，mention 不写成纯文�
 test('主动群回复 2.0：targets 是唯一真相，正文直接写，桥按 targets 生成真 @', () => {
   const opts = { ownerMentionId: OWNER_ID };
   assert.deepEqual(formatGroupProactiveReply(PEER, '上午好', { ...opts, targets: ['peer'] }), {
-    text: `${MENTION} 上午好`, targets: ['peer'], mentioned: { peer: true, owner: false },
+    text: `${MENTION} 上午好`, targets: ['peer'], mentioned: { peer: true, xiaozhou: false, owner: false },
   });
   assert.deepEqual(formatGroupProactiveReply(PEER, '报表我看了', { ...opts, targets: ['owner'] }), {
-    text: `${OWNER_TAG} 报表我看了`, targets: ['owner'], mentioned: { peer: false, owner: true },
+    text: `${OWNER_TAG} 报表我看了`, targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true },
   });
   assert.deepEqual(formatGroupProactiveReply(PEER, '晚上好', { ...opts, targets: ['peer', 'owner'] }), {
-    text: `${MENTION} ${OWNER_TAG} 晚上好`, targets: ['peer', 'owner'], mentioned: { peer: true, owner: true },
+    text: `${MENTION} ${OWNER_TAG} 晚上好`, targets: ['peer', 'owner'], mentioned: { peer: true, xiaozhou: false, owner: true },
   });
   // 顺序、重复项都规范化：真 @ 永远是先小鲸再主人；不给正文也不硬塞内容。
   assert.deepEqual(formatGroupProactiveReply(PEER, '晚上好', { ...opts, targets: ['owner', 'peer', 'owner'] }), {
-    text: `${MENTION} ${OWNER_TAG} 晚上好`, targets: ['peer', 'owner'], mentioned: { peer: true, owner: true },
+    text: `${MENTION} ${OWNER_TAG} 晚上好`, targets: ['peer', 'owner'], mentioned: { peer: true, xiaozhou: false, owner: true },
   });
   assert.deepEqual(formatGroupProactiveReply(PEER, '！', { ...opts, targets: ['owner'] }), {
-    text: `${OWNER_TAG}！`, targets: ['owner'], mentioned: { peer: false, owner: true },
+    text: `${OWNER_TAG}！`, targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true },
   });
   assert.deepEqual(normalizeGroupTargets(['owner', 'peer', 'owner']), ['peer', 'owner']);
 });
@@ -144,15 +144,15 @@ test('主动群回复 2.0：正文里的 @ 不参与路由；旧式句首称呼�
   const opts = { ownerMentionId: OWNER_ID };
   // targets 说只叫小鲸：就算正文开头写着 @主人，也只生成小鲸的真 @，@主人 字样被剥掉。
   assert.deepEqual(formatGroupProactiveReply(PEER, '@主人 听得到', { ...opts, targets: ['peer'] }), {
-    text: `${MENTION} 听得到`, targets: ['peer'], mentioned: { peer: true, owner: false },
+    text: `${MENTION} 听得到`, targets: ['peer'], mentioned: { peer: true, xiaozhou: false, owner: false },
   });
   // 没给主人 member_openid 也不影响只叫小鲸——因为根本不会路由到主人。
   assert.deepEqual(formatGroupProactiveReply(PEER, '@主人 听得到', { targets: ['peer'] }), {
-    text: `${MENTION} 听得到`, targets: ['peer'], mentioned: { peer: true, owner: false },
+    text: `${MENTION} 听得到`, targets: ['peer'], mentioned: { peer: true, xiaozhou: false, owner: false },
   });
   // targets 说只叫主人：正文开头的 @小鲸 不生成真 @，也不把正文清空。
   assert.deepEqual(formatGroupProactiveReply(PEER, '@小鲸 报表我看了', { ...opts, targets: ['owner'] }), {
-    text: `${OWNER_TAG} 报表我看了`, targets: ['owner'], mentioned: { peer: false, owner: true },
+    text: `${OWNER_TAG} 报表我看了`, targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true },
   });
   // 旧协议遗留的多种句首写法都只当装饰；就算两个称呼都写了，也只按 targets 叫小鲸。
   for (const old of ['@小鲸 @主人 晚上好', '@主人、＠小鲸，晚上好', '**@主人**：喝茶吗', '@小鲸和@主人 一起晚上好']) {
@@ -166,10 +166,10 @@ test('主动群回复 2.0：正文里的 @ 不参与路由；旧式句首称呼�
   }
   // 句中、别的名字不是句首称呼，当正文保留且不改变收件人。
   assert.deepEqual(formatGroupProactiveReply(PEER, '回 @主人 一下', { ...opts, targets: ['owner'] }), {
-    text: `${OWNER_TAG} 回 @主人 一下`, targets: ['owner'], mentioned: { peer: false, owner: true },
+    text: `${OWNER_TAG} 回 @主人 一下`, targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true },
   });
   assert.deepEqual(formatGroupProactiveReply(PEER, '@小鲸鱼 你好', { ...opts, targets: ['owner'] }), {
-    text: `${OWNER_TAG} @小鲸鱼 你好`, targets: ['owner'], mentioned: { peer: false, owner: true },
+    text: `${OWNER_TAG} @小鲸鱼 你好`, targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true },
   });
 });
 
@@ -200,10 +200,10 @@ function loadRenderer(mentions) {
 }
 
 test('dsh-im renderer：只在群聊把配置里的 @昵称 转真 mention', () => {
-  const render = loadRenderer({ '@大肥鱼': '4FC81C83F6BAC4D74654A19C2408B587' });
+  const render = loadRenderer({ '@大肥鱼': 'EEEE5555FFFF6666AAAA7777BBBB8888' });
   const target = { scope: 'group' };
-  assert.equal(render('@大肥鱼 你好', target), '<qqbot-at-user id="4FC81C83F6BAC4D74654A19C2408B587" /> 你好');
-  assert.equal(render('辛苦 @大肥鱼 了', target), '辛苦 <qqbot-at-user id="4FC81C83F6BAC4D74654A19C2408B587" /> 了');
+  assert.equal(render('@大肥鱼 你好', target), '<qqbot-at-user id="EEEE5555FFFF6666AAAA7777BBBB8888" /> 你好');
+  assert.equal(render('辛苦 @大肥鱼 了', target), '辛苦 <qqbot-at-user id="EEEE5555FFFF6666AAAA7777BBBB8888" /> 了');
   assert.equal(render('@小鲸 你好', target), '@小鲸 你好');
   assert.equal(render('@大肥鱼 你好', { scope: 'c2c' }), '@大肥鱼 你好');
   assert.equal(render('@大肥鱼 你好', null), '@大肥鱼 你好');
@@ -251,7 +251,7 @@ async function callApi(sendToGroup, { method = 'POST', url = `${PROACTIVE_ROUTE}
 
 test('主动群聊接口 2.0：正文原样交给桥（只 trim），必带的 targets 结构化透传并原样回执', async () => {
   let seen = null;
-  const result = { ok: true, messageId: 'ROBOT1.0_x', targets: ['owner'], mentioned: { peer: false, owner: true }, sent: '<qqbot-at-user id="X" /> 嗨' };
+  const result = { ok: true, messageId: 'ROBOT1.0_x', targets: ['owner'], mentioned: { peer: false, xiaozhou: false, owner: true }, sent: '<qqbot-at-user id="X" /> 嗨' };
   const { status, json } = await callApi(async (text, options) => {
     seen = { text, options };
     return result;
@@ -344,7 +344,7 @@ test('主动回执 2.0：requested 就是结构化 targets，source=targets；�
   const group = buildProactiveReceipt({
     kind: 'group',
     requestedTargets: ['owner', 'peer', 'peer'],
-    mentioned: { peer: true, owner: true },
+    mentioned: { peer: true, xiaozhou: false, owner: true },
     messageId: 'ROBOT1.0_text',
     at,
   });
@@ -378,7 +378,7 @@ test('主动回执与今日计数：只留最近 5 条、旧→新排列、跨�
     appendProactiveReceipt(state, buildProactiveReceipt({
       kind: 'group',
       requestedTargets: targets,
-      mentioned: { peer: targets.includes('peer'), owner: targets.includes('owner') },
+      mentioned: { peer: targets.includes('peer'), xiaozhou: targets.includes('xiaozhou'), owner: targets.includes('owner') },
       messageId: `g${i}`,
       at: new Date(day1.getTime() + i * 60_000),
     }));
@@ -397,7 +397,7 @@ test('主动回执与今日计数：只留最近 5 条、旧→新排列、跨�
   appendProactiveReceipt(state, buildProactiveReceipt({
     kind: 'group',
     requestedTargets: ['owner'],
-    mentioned: { peer: false, owner: true },
+    mentioned: { peer: false, xiaozhou: false, owner: true },
     messageId: 'next-day',
     at: day2,
   }));
@@ -443,7 +443,7 @@ test('工具改名与 2.0 协议：群发必须给 targets，旧工具名保留�
   const calls = [];
   const bridge = {
     async sendProactive(text) { calls.push(['owner', text]); return { ok: true, messageId: 'private-id' }; },
-    async sendGroupProactive(text, options) { calls.push(['group', text, options]); return { ok: true, messageId: 'group-id', targets: options.targets, mentioned: { peer: options.targets.includes('peer'), owner: options.targets.includes('owner') } }; },
+    async sendGroupProactive(text, options) { calls.push(['group', text, options]); return { ok: true, messageId: 'group-id', targets: options.targets, mentioned: { peer: options.targets.includes('peer'), xiaozhou: options.targets.includes('xiaozhou'), owner: options.targets.includes('owner') } }; },
   };
   registerBotTools(ctx, { callPet: async () => { throw new Error('不应调用桌宠'); }, qqBridge: bridge });
   assert.deepEqual(defs.map((d) => d.name), ['bots_chart_send', 'pet_qq_send', 'bots_chart_status', 'qq_bots_status']);
@@ -461,7 +461,7 @@ test('工具改名与 2.0 协议：群发必须给 targets，旧工具名保留�
   assert.equal(sent.messageId, 'group-id');
   assert.deepEqual(calls.at(-1), ['group', '嗨', { targets: ['peer', 'owner'] }]);
   assert.deepEqual(sent.targets, ['peer', 'owner']);
-  assert.deepEqual(sent.mentioned, { peer: true, owner: true });
+  assert.deepEqual(sent.mentioned, { peer: true, xiaozhou: false, owner: true });
   assert.equal('selfAt' in sent, false);
   assert.equal('fallback' in sent, false);
 
@@ -478,7 +478,7 @@ test('工具改名与 2.0 协议：群发必须给 targets，旧工具名保留�
   assert.equal(legacySent.target, 'owner');
   assert.equal(legacySent.messageId, 'private-id');
   assert.deepEqual(legacySent.targets, ['owner']);
-  assert.deepEqual(legacySent.mentioned, { peer: false, owner: true });
+  assert.deepEqual(legacySent.mentioned, { peer: false, xiaozhou: false, owner: true });
   assert.deepEqual(calls.at(-1), ['owner', '在吗']);
   await assert.rejects(() => by.bots_chart_send.execute({}), /^Error: bots_chart_send: 要给 text/);
   await assert.rejects(() => by.pet_qq_send.execute({}), /^Error: pet_qq_send: 要给 text/);

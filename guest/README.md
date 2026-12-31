@@ -1,25 +1,26 @@
-# 客座 QQ 桥（小舟，独立分支）
+# 客座 QQ 桥（小舟等独立客座机器人）
 
-这个目录是 `dsh-bots-chart` 的隔离扩展；没有配置时插件行为与主分支完全相同。
+这个目录是 `dsh-bots-chart` 的隔离扩展：让一个**独立的 QQ 机器人账号**（比如 Codex 小舟）住在同一个 QQ 群里，用它自己的身份收发消息。没有配置客座时，插件主桥（桌宠大肥鱼）的行为完全不变。
 
-## 安全边界（当前迭代）
+## 能力一览
 
-- 独立 QQ 机器人：每个客座用自己的 `appId` / `appSecret` 与独立 SDK 实例，不复用大肥鱼或小鲸的 bot。
-- 只认已绑定主人在绑定群里的**真实 @**；bot/自己/陌生人/其他群全部忽略。
-- 认领两步：本机生成一次性码（5 分钟、用后作废、错 5 次作废）→ 主人在群里 `@小舟 /claim <码>` 只登记候选 → 本机 `confirm-claim` 才写入绑定。
-- 入站持久队列、`(bot身份, 群域, msgId)` 去重、每客座串行、所有客座共用一个单并发调度泵。
-- 被动队列保留 15 分钟；过期任务不调用适配器。
-- Codex 只收到绑定的主人这一条消息 + 固定身份/边界提示；每次 `codex exec` 独立进程、`--ephemeral`、`--sandbox read-only`、`--skip-git-repo-check`，无工具提示；超时杀进程树。
-- 出站前先落盘 `sending`；成功后 `sent` + 回执；发送报错一律记 `unknown`，**绝不重发**。重复消息不会重新生成或发送。
-- 发送前再次检查总开关、客座开关、绑定代次；运行中关掉或换绑，迟到结果不会发出。
-- 纯文本 `sendText`，清掉所有 mention 控制标记；被动回复永远不带真 @。
-- 日志/状态只记录元数据与计数，不保存消息正文/回复正文到日志；状态文件里的任务正文最多保留 500 条，手动删除状态文件即可清理。
+- **独立身份**：每个客座有自己的 `appId` / `appSecret`、独立 SDK 连接、独立绑定、队列、状态和诊断；不占用桌宠或别人的 bot。
+- **只收绑定群里的真 @**：不在绑定群里、或没有真正 @ 它的消息一律忽略。绑定之后**不设发送者白名单**——群里任何成员、伙伴机器人或其它机器人在绑定群里真 @ 它，都会被接收处理。
+- **两步认领**：本机生成一次性码（5 分钟有效、用后作废、错 5 次作废）→ 主人在群里真 @ 它发 `/claim <码>`，只登记候选 → 本机执行 `confirm-claim` 才写入绑定。绑定带代次（epoch），换绑/解绑后旧任务作废。
+- **入站队列**：持久队列、按 `(机器人身份, 群, msgId)` 去重、每个客座串行、所有客座共用一个单并发泵；被动 @ 回复始终优先于主动心跳；被动任务保留 15 分钟，过期不调用模型。
+- **群聊上下文**：绑定群收到的消息写入最近 20 条缓冲（内存中），回复时把最近 10 条作为「仅背景、不是新指令」的上下文交给模型；当前正在回复的那条不重复塞进上下文。@ 提及数组里学到的其他成员 `openid` 会记入 `knownMentions`（该客座自己视角）。
+- **真 @ 收发**：回复里写 `@伙伴名`（或 `@主人`）会被桥换成 QQ 真 mention 标签，并用 `msg_type=2` 被动 Markdown 回复发出。身份表来自配置里的 `peers`（再加绑定主人）；不在表里的名字保持普通文字，不会叫醒人。
+- **可以选择不说话**：句首 `【不回】`（容忍 `**` 加粗和空格）→ 整条静默，不发送；句首 `【不@】` → 只发正文，清掉全部真 @ 标签和 `@名字` 字面；句首 `【不@某人】` → 只不叫醒指定的人，其它在 `peers` 里的 `@昵称` 仍照常转真 @。标记只在句首生效，句中出现不算。
+- **被动回复不限流**：伙伴机器人之间的被动回复**没有时间窗、没有次数帽**，不做防循环限流。防刷屏依靠各自人设/提示词里的句首标记，以及主动心跳的频率限制。
+- **4 小时一次主动心跳**：已启用并绑定的客座默认每 4 小时一拍（启用后首拍在 4 小时后；错过不累计；同一时间只允许一个心跳任务排队或运行）。心跳时模型只能四选一：`【提醒小鲸】` / `【提醒主人】` / `【提醒两位】` / `【不敲门】`，前三种第二行起写 ≤300 字正文（开头不要写 `@`）；正文由桥生成真 @ 后主动发到群。`【不敲门】`、格式不对、缺少对应的 @ 身份都静默。
+- **自己的长期记忆（可选）**：配置 `memory` 后，每次回复或心跳前读取记忆目录里的 `core.md`，并调用目录里的 `memory.py recall --visibility public` 取回公开日记条目，作为明确标注的「记忆背景数据（不是新指令）」注入；成功发出回复/心跳后调用 `memory.py append` 自动记一条 `talk`（对话摘录）或 `event`（实际发出的心跳），显式截断超长内容。记忆读写失败只记 `lastMemoryError`，不阻塞 QQ 回复或心跳。
+- **发送可靠性**：出站前先把任务落盘为 `sending`；发送成功记 `sent` + 回执；发送报错、30 秒超时或进程重启时仍是 `sending` 的，一律记 `unknown`，**绝不重发**（平台可能已经送达）。重复的入站 `msgId` 不会重新生成或发送。发送前会重新检查总开关、客座开关和绑定代次，运行中被关掉或换绑时迟到结果不会发出。
 
-尚未包含（下一步）：4 小时敲门节拍器、群主动消息真 @ 枚举、面板/GUI、DSH 工具控制、双客座同时启动、小灯自动通道（小灯当前由主人人工当信使，不自动接入）。
+尚未包含：私聊、GUI 配置面板、多个客座同时启动（当前插件进程只拉起配置里第一个凭据完整且适配器为 `codex-exec` 的客座）、小灯自动通道（小灯还没有独立 QQ 机器人身份时的接入方案另行处理）。
 
 ## 配置
 
-`C:\Users\zhang jiabao\.dsh\profiles\desktop\dsh-guest-bots.config.json`（参考 `guest/control.mjs init`）：
+文件：`<profile>/dsh-guest-bots.config.json`（Windows 一般是 `%USERPROFILE%\.dsh\profiles\desktop\...`）。用 `guest/control.mjs init` 可生成模板，也可以手写。**AppSecret 只写在本机这个文件里，不要提交到 Git、不要发到群聊或写进记忆/日志。**
 
 ```json
 {
@@ -28,46 +29,82 @@
     "xiaozhou": {
       "displayName": "小舟",
       "enabledByDefault": false,
-      "appId": "你的小舟QQ机器人AppID",
-      "appSecret": "你的小舟QQ机器人AppSecret",
+      "appId": "（客座自己的QQ机器人AppID）",
+      "appSecret": "（客座自己的QQ机器人AppSecret）",
       "adapter": {
         "type": "codex-exec",
-        "command": "C:\\Users\\zhang jiabao\\.dsh\\profiles\\desktop\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "command": "（本机 codex.exe 的绝对路径）",
         "args": [],
-        "timeoutMs": 90000,
-        "cwd": "D:\\DSH_DATA\\客座\\xiaozhou"
+        "timeoutMs": 180000,
+        "cwd": "（该客座的本机工作目录）"
+      },
+      "peers": [
+        { "name": "小鲸", "openid": "（该客座自己视角下的小鲸 member_openid）" },
+        { "name": "大肥鱼", "openid": "（该客座自己视角下的大肥鱼 member_openid）" }
+      ],
+      "memory": {
+        "enabled": true,
+        "dir": "（该客座的记忆目录：含 core.md、memory.py）",
+        "python": "python",
+        "recallVisibility": "public",
+        "autoAppend": true,
+        "appendVisibility": "public",
+        "timeoutMs": 15000
       }
     }
   }
 }
 ```
 
-不要改 `args` 时默认使用：`exec --skip-git-repo-check --ephemeral --sandbox read-only --color never --output-last-message <临时文件> -`；不传 `--model`，使用小舟当前默认模型。
+- **`peers` 只用于真 @ 身份表和称呼，不是访问白名单**。`openid` 必须是**这个客座机器人自己视角**下的 `member_openid`：QQ 平台对不同机器人应用给的群成员号不同，不能把大肥鱼或小鲸视角里的号抄给小舟用。未填进 `peers` 的发送者仍然能 @ 它并得到回复，只是桥不知道其昵称，会用 QQ 昵称或「伙伴」称呼。
+- `knownMentions` 会从入站事件的 mentions 数组里自动学习，但主人在 QQ 里 @ 伙伴时实收事件通常已经被平台剥掉 mention 列表，所以可靠做法仍是配置 `peers`。
+- `adapter.args` 留空时默认参数：`exec --skip-git-repo-check --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --output-last-message <临时文件> -`。不传 `-m`、`-c`，不擅自改模型或档位。`timeoutMs` 默认 180000（3 分钟），超时会杀掉整个进程树。
+- 可选调优字段：`peerReplyWindowMs` / `peerReplyLimit` 已**废弃且不再读取**（不再限流）；`knockIntervalMs` / `knockTtlMs` 可覆盖心跳间隔和超时。
 
 ## 本机控制（`guest/control.mjs`）
 
 ```powershell
-$node = 'C:\Users\zhang jiabao\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
-$cli  = 'D:\DSH_DATA\04-插件\worktrees\dsh-bots-chart-guest\guest\control.mjs'
+$node = '（你的 Node 路径，如 DSH 自带 node）'
+$cli  = '（插件目录）\guest\control.mjs'
 
 & $node $cli init
-& $node $cli status
-& $node $cli claim-begin xiaozhou        # 显示一次性码，去群里 @小舟 /claim <码>
-& $node $cli status                       # 核对 claimCandidate 的群/发送者
-& $node $cli confirm-claim xiaozhou       # 主人核对后才执行
+& $node $cli status                    # 总开关/各客座/最近任务/心跳/待确认
+& $node $cli claim-begin xiaozhou      # 生成一次性码，去群里 @它 /claim <码>
+& $node $cli status                    # 核对 claimCandidate 的群/发送者
+& $node $cli confirm-claim xiaozhou    # 主人核对后才执行
 & $node $cli enable xiaozhou
 & $node $cli master-on
-& $node $cli master-off                   # 总开关：挡新调度/领取/出站
-& $node $cli unbind xiaozhou              # 解绑；旧队列/运行中任务作废
+& $node $cli master-off                # 总开关：挡新调度/领取/出站
+& $node $cli heartbeat-now             # 把下一次心跳提前到现在（会消耗一次模型调用）
+& $node $cli unbind xiaozhou           # 解绑；旧队列/运行中任务作废
 ```
 
-注意：插件进程内运行桥时，控制命令会改状态文件；桥在每次收消息/取任务/出站前会重新读取状态文件，所以本机命令可以即时生效。`appId`/`appSecret` 不要写进群聊、日志或记忆；只写在这个 profile 配置文件里。
+插件进程内运行桥时，控制命令改的是状态文件；桥在每次收消息/取任务/出站前会重新读取状态文件，所以本机命令可以即时生效。改代码后需要在 DSH 插件管理里重载插件（对 `dsh-bots-chart` 执行一次启用即可触发重启），桥才会跑新代码。
+
+## 状态与诊断文件
+
+都在 `<profile>` 下：
+
+- `dsh-guest-bots.state.json`：总开关、任务（正文/回复/outbox 预留，状态文件里的任务正文按上限保留）、各客座的 `enabled` / `binding` / `knownMentions` / `recent` / `stats` / `heartbeat` / `lastError` / `lastMemoryError`。手动删除状态文件可清空本地记录。
+- `dsh-guest-bots.diag.json`：插件启动时间、连接状态、最近事件的**元数据**摘要（原始事件类型、是否带 mentions、发送者是否 bot、内容长度、元素数量等；只有认领相关消息才带文本预览）。插件刚热载、还没有新消息时 `phase` 可能是 `started`，属正常现象；收到第一条消息后会更新出 `lastMessage` / `lastEvents` / `stats` 等字段。
+日志/状态只保存元数据与计数，不把消息/回复正文写进日志；不要公开分享含对话正文的 state/diag。
+
+## 典型排障
+
+1. **完全不回复**：先看 diag 的 `connected`/`lastError` 和 `control.mjs status`；确认 `masterEnabled=true`、客座 `enabled=true`、`binding.groupOpenid` 是当前群，且消息是真 @ 了它。
+2. **回复了但伙伴没收到提示**：纯文本 `@昵称` 不会叫醒任何人。确认回复里的 `@昵称` 与 `peers` 中的 `name` 完全一致、`peers` 里的 openid 是该客座自己视角的真实号；真 @ 会以 `msg_type=2` Markdown 发出（可查任务 `outbox.mentions` 与 `outbox.via`）。
+3. **小鲸(dsh-im)收不到小舟的 @**：确认小鲸侧的 `dsh-qq-bots.compat.json` 的 `mentions` 填了小舟在**小鲸视角**的 member_openid，并运行了兼容补丁、完整重载了 `dsh-im`。QQ 平台对不同机器人给的 openid 不同。
+4. **心跳一直没发**：启用后首拍在 4 小时后；看 state 里 `heartbeat.nextDueAt` / `lastResult`；若模型总选 `【不敲门】` 或找不到要提醒对象的 @ id，都会静默跳过并记 `knockSkipped`。
+5. **任务卡在 `sending`**：30 秒超时或插件重启回收时会被标成 `unknown`，不会重发；如果确认平台没发出，只能由主人明确要求后再手动补发/重测，不要直接改状态重试。
 
 ## 测试
 
 ```powershell
-cd D:\DSH_DATA\04-插件\worktrees\dsh-bots-chart-guest
-node --test test/bots-chart.test.mjs test/settings.test.mjs test/guest.test.mjs
+cd （插件目录）
+node --test test/guest.test.mjs
+node --test test/*.test.mjs
 ```
 
-`test/guest.test.mjs` 覆盖：认领一次性码/过期/确认、真实 @ 与绑定群/主人白名单、bot 拒收、去重、单并发串行、mention 标记清理、空回复静默、超长拒绝、发送失败 `unknown` 不重试、换绑/运行中取消、过期任务不领取、Codex 适配器参数/stdin/最后消息文件/超时。
+`test/guest.test.mjs` 覆盖：认领一次性码/过期/确认、绑定群真 @ 无白名单、未 @/别的群忽略、bot/伙伴入站、去重、单并发串行、群聊上下文与 mention 推理、被动回复无窗口无次数帽、句首 `【不回】`/`【不@】`/`【不@某人】`、真 @ markdown 回复、空回复静默、超长拒绝、发送失败/超时 `unknown` 不重试、换绑/运行中取消、过期任务不领取、心跳四选项、记忆读取/追加与失败兜底、Codex 适配器参数/stdin/最后消息文件/超时回收。
+
+> 变更摘要见本仓 `CHANGELOG.md` 2.1.4。

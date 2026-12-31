@@ -143,14 +143,32 @@ const helperMarker = '/*__MENTIONS__*/{}';
 if (!helper.includes(helperMarker)) throw new Error('mention 模板缺少 MENTIONS 占位符');
 helper = helper.replace(helperMarker, JSON.stringify(mentions));
 
+const warnings = [];
+// 身份表更新后（例如新增一个伙伴 bot），把已插入 helper 里的 MENTIONS 字面量刷新成当前配置。
+function refreshHelperMentions(text, functionHead) {
+  const re = new RegExp(`(${functionHead}[\\s\\S]*?const MENTIONS = )(\\{[^\\n]*?\\})(;)`);
+  const match = text.match(re);
+  if (!match) return null;
+  if (match[2] === JSON.stringify(mentions)) return text;
+  return text.replace(re, (_all, head, _old, tail) => `${head}${JSON.stringify(mentions)}${tail}`);
+}
+
 if (next.includes('function renderQqMentionMarkdown(')) {
-  steps.helper = 'already-present';
+  const refreshed = refreshHelperMentions(next, 'function renderQqMentionMarkdown\\(markdown, target\\) \\{');
+  if (refreshed === null) {
+    steps.helper = 'already-present';
+    warnings.push('bundle 里已有的 renderer 与当前模板格式不一致（可能是旧版写死的 helper）；如行为不符请按 dsh-im 版本重打或手动升级');
+  } else if (refreshed !== next) {
+    next = refreshed;
+    steps.helper = 'mentions-updated';
+  } else {
+    steps.helper = 'already-present';
+  }
 } else {
   next = replaceExactly(next, helperAnchor, `${helper}\n${helperAnchor}`, 'bundle helper insert');
   steps.helper = 'inserted';
 }
 
-const warnings = [];
 if (steps.helper === 'already-present' && !next.includes(helper)) {
   warnings.push('bundle 里已有的 renderer 与当前模板/身份表不一致（可能是旧版写死的 helper，或身份表改过）；如行为不符请按 dsh-im 版本重打或手动升级');
 }
@@ -205,7 +223,13 @@ if (fs.existsSync(markdownPath)) {
     writeAtomic(markdownPath, markdown);
     markdownResult = 'patched';
   } else {
-    markdownResult = 'already-present';
+    const refreshed = refreshHelperMentions(markdown, 'export function renderQqMentionMarkdown\\(markdown, target\\) \\{');
+    if (refreshed !== null && refreshed !== markdown) {
+      writeAtomic(markdownPath, refreshed);
+      markdownResult = 'mentions-updated';
+    } else {
+      markdownResult = 'already-present';
+    }
   }
 }
 

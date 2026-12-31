@@ -376,7 +376,7 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
       name: toolName,
       description:
         (legacy ? `【旧名兼容，已弃用】请优先改用 ${SEND_TOOL}；参数和行为相同。` : '') +
-        '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，此时 targets 必填且是收件人的唯一依据：["peer"] 叫小鲸、["owner"] 叫主人、["peer","owner"] 两个都叫；桥按 targets 统一生成真 @，正文只写内容，不用也不该自己写 @（句首旧式 @ 称呼会被清掉，不参与路由）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。每次成功发送会写一条回执，可用 bots_chart_status 查看。',
+        '让桌宠「大肥鱼」用它自己的 QQ 机器人主动发一条消息，不占小鲸会话。默认 target=owner：给主人发主动私聊；target=group：发到已认领的三人小群，此时 targets 必填且是收件人的唯一依据：["peer"] 叫小鲸、["xiaozhou"] 叫小舟、["owner"] 叫主人，可任意组合（如 ["peer","xiaozhou"] 或三个都给）；桥按 targets 统一生成真 @，正文只写内容，不用也不该自己写 @（句首旧式 @ 称呼会被清掉，不参与路由）。text 和 prompt 二选一：text=直接发这段话（不经过它的模型）；prompt=先把这句话交给大肥鱼本体作答（走它的人设和记忆，回复也会写进它的 memory.json），再把它的回答发出去。需要大肥鱼的 QQ 桥在线且目标已认领；QQ 官方主动消息每人每天最多 1000 条、群主动也有配额，别刷屏。每次成功发送会写一条回执，可用 bots_chart_status 查看。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -387,10 +387,10 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           target: { type: 'string', enum: ['owner', 'group'], description: '发到哪：owner=主人私聊（默认，不需要 targets）；group=已认领的三人小群，必须同时给 targets。' },
           targets: {
             type: 'array',
-            items: { type: 'string', enum: ['peer', 'owner'] },
+            items: { type: 'string', enum: ['peer', 'xiaozhou', 'owner'] },
             minItems: 1,
             uniqueItems: true,
-            description: '仅 target=group 时必填：要 @ 谁，peer=小鲸、owner=主人，可单选或两个都选。这是收件人唯一真相；正文不用写 @。',
+            description: '仅 target=group 时必填：要 @ 谁，peer=小鲸、xiaozhou=小舟、owner=主人，可单选或任意组合。这是收件人唯一真相；正文不用写 @。',
           },
         },
       },
@@ -405,18 +405,18 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
             reply: { type: 'string' },
             messageId: { type: 'string' },
             target: { type: 'string' },
-            targets: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
+            targets: { type: 'array', items: { type: 'string', enum: ['peer', 'xiaozhou', 'owner'] } },
             mentioned: {
               type: 'object',
               additionalProperties: false,
-              properties: { peer: { type: 'boolean' }, owner: { type: 'boolean' } },
+              properties: { peer: { type: 'boolean' }, xiaozhou: { type: 'boolean' }, owner: { type: 'boolean' } },
             },
           },
           required: ['ok', 'mode', 'sent', 'reply', 'messageId', 'target', 'targets', 'mentioned'],
         },
         render: textRenderer((v) =>
           [
-            `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? `；按 targets 真 @ 了${v.mentioned?.peer ? '小鲸' : ''}${v.mentioned?.peer && v.mentioned?.owner ? '和' : ''}${v.mentioned?.owner ? '主人' : ''}` : ''}）：${v.sent}`,
+            `大肥鱼 QQ 主动${v.target === 'group' ? '群聊' : '私聊'}已发出（${v.mode === 'prompt' ? '它自己回答的' : '指定内容'}${v.target === 'group' ? `；按 targets 真 @ 了${['peer', 'xiaozhou', 'owner'].filter((key) => v.mentioned?.[key]).map((key) => (key === 'peer' ? '小鲸' : key === 'xiaozhou' ? '小舟' : '主人')).join('、')}` : ''}）：${v.sent}`,
             v.messageId ? `messageId：${v.messageId}` : '平台没回 messageId',
           ].join('\n'),
         ),
@@ -452,7 +452,7 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           throw new Error(`${toolName}: 当前 QQ 桥没有群主动消息能力`);
         }
         if (target === 'group' && args.targets === undefined) {
-          throw new Error(`${toolName}: target=group 必须给 targets（["peer"] 小鲸、["owner"] 主人，或两个都给）；不再从正文 @ 猜收件人`);
+          throw new Error(`${toolName}: target=group 必须给 targets（["peer"] 小鲸、["xiaozhou"] 小舟、["owner"] 主人，可任意组合）；不再从正文 @ 猜收件人`);
         }
         if (target !== 'group' && args.targets !== undefined) {
           throw new Error(`${toolName}: targets 只用于 target=group；私聊主人不需要它`);
@@ -462,8 +462,8 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           ? await qqBridge.sendGroupProactive(outgoing, { targets: groupTargets })
           : await qqBridge.sendProactive(outgoing);
         const mentioned = target === 'group' && res?.mentioned && typeof res.mentioned === 'object'
-          ? { peer: res.mentioned.peer === true, owner: res.mentioned.owner === true }
-          : { peer: false, owner: true };
+          ? { peer: res.mentioned.peer === true, xiaozhou: res.mentioned.xiaozhou === true, owner: res.mentioned.owner === true }
+          : { peer: false, xiaozhou: false, owner: true };
         return {
           ok: true,
           mode: prompt ? 'prompt' : 'text',
@@ -526,8 +526,8 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
                 properties: {
                   at: { type: 'string' },
                   kind: { type: 'string', enum: ['group', 'owner'] },
-                  requested: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
-                  mentioned: { type: 'array', items: { type: 'string', enum: ['peer', 'owner'] } },
+                  requested: { type: 'array', items: { type: 'string', enum: ['peer', 'xiaozhou', 'owner'] } },
+                  mentioned: { type: 'array', items: { type: 'string', enum: ['peer', 'xiaozhou', 'owner'] } },
                   fallback: { type: 'boolean' },
                   source: { type: 'string', enum: ['targets', 'fallback', 'handwritten', 'private'] },
                   messageId: { type: 'string' },
@@ -543,7 +543,7 @@ export function registerBotTools(ctx, { callPet: askPet, qqBridge }) {
           required: ['ok', 'version', 'configured', 'connected', 'petId', 'allowedPeers', 'counts', 'lastReadyAt', 'lastReplyAt', 'lastError', 'proactiveToday', 'proactiveReceipts', 'lastProactiveError', 'lastGroupProactiveError', 'compat', 'profileDir'],
         },
         render: (_a, v) => {
-          const names = (list) => (list || []).map((key) => (key === 'peer' ? '小鲸' : key === 'owner' ? '主人' : key)).join('、');
+          const names = (list) => (list || []).map((key) => (key === 'peer' ? '小鲸' : key === 'xiaozhou' ? '小舟' : key === 'owner' ? '主人' : key)).join('、');
           const timeLabel = (iso) => {
             const d = new Date(iso);
             return Number.isNaN(d.getTime()) || !iso ? (iso || '时间未知') : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });

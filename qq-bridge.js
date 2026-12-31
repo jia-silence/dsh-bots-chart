@@ -90,20 +90,22 @@ export function formatPeerReply(peer, reply) {
 }
 
 const OWNER_MENTION_NAME = '主人';
-export const GROUP_TARGET_KEYS = Object.freeze(['peer', 'owner']);
+const XIAOZHOU_NAME = '小舟';
+export const GROUP_TARGET_KEYS = Object.freeze(['peer', 'xiaozhou', 'owner']);
 
 /**
  * 主动群消息唯一的结构化收件人。
- * peer = 小鲸（配置里的伙伴 bot），owner = 主人；至少选一个，重复项去重，
- * 输出顺序固定为 peer、owner，让真 @ 标签和回执都稳定。不合法就报错，不再猜正文。
+ * peer = 小鲸（配置里的伙伴 bot），xiaozhou = 小舟（白名单里名为「小舟」的伙伴 bot），owner = 主人；
+ * 至少选一个，重复项去重，输出顺序固定为 peer、xiaozhou、owner，让真 @ 标签和回执都稳定。
+ * 不合法就报错，不再猜正文。
  */
 export function normalizeGroupTargets(raw) {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error('bots-chart: targets 必须是非空数组：["peer"] 叫小鲸、["owner"] 叫主人、["peer", "owner"] 两个都叫');
+    throw new Error('bots-chart: targets 必须是非空数组：["peer"] 叫小鲸、["xiaozhou"] 叫小舟、["owner"] 叫主人，可任意组合');
   }
-  const invalid = [...new Set(raw.filter((key) => key !== 'peer' && key !== 'owner').map((key) => JSON.stringify(key)))];
+  const invalid = [...new Set(raw.filter((key) => !GROUP_TARGET_KEYS.includes(key)).map((key) => JSON.stringify(key)))];
   if (invalid.length) {
-    throw new Error(`bots-chart: targets 只能包含 peer（小鲸）或 owner（主人），不认识：${invalid.join('、')}`);
+    throw new Error(`bots-chart: targets 只能包含 peer（小鲸）、xiaozhou（小舟）或 owner（主人），不认识：${invalid.join('、')}`);
   }
   return GROUP_TARGET_KEYS.filter((key) => raw.includes(key));
 }
@@ -138,10 +140,11 @@ function stripLeadingMentionSalutations(raw, names) {
 
 /**
  * 主动群消息格式化（2.0 唯一真相协议）。
- * - 收件人只看 options.targets（peer/owner），缺省或非法直接报错，不再默认 @小鲸，也不看正文 @。
- * - 正文只当内容：旧协议写在开头的 @小鲸/@主人 称呼会被剥掉，再由桥按 targets 统一生成真 mention。
+ * - 收件人只看 options.targets（peer/xiaozhou/owner），缺省或非法直接报错，不再默认 @小鲸，也不看正文 @。
+ * - 正文只当内容：旧协议写在开头的 @小鲸/@小舟/@主人 称呼会被剥掉，再由桥按 targets 统一生成真 mention。
  * - 正文任何位置都不许自带 <qqbot-at-user> 标签，防止绕过 targets 偷偷 ping 别人。
  * ownerMentionId 必须是主人在大肥鱼这个机器人视角下的群 member_openid（即 state.groupOwnerSenderId）。
+ * xiaozhou 的 mentionId 取 options.xiaozhouPeer（白名单里名为「小舟」的条目，同样是大肥鱼视角的 member_openid）。
  */
 export function formatGroupProactiveReply(peer, reply, options = {}) {
   const raw = String(reply ?? '').trim();
@@ -153,15 +156,26 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
   if (targetKeys.includes('owner') && !ownerMentionId) {
     throw new Error('bots-chart: 还不知道主人在这个群里的 member_openid，targets 里的 owner 不能转成真 mention');
   }
+  const xiaozhou = options?.xiaozhouPeer;
+  const xiaozhouName = typeof xiaozhou?.name === 'string' ? xiaozhou.name.trim() : '';
+  const xiaozhouMentionId = typeof xiaozhou?.mentionId === 'string' ? xiaozhou.mentionId.trim() : '';
+  if (targetKeys.includes('xiaozhou') && (!xiaozhouName || !xiaozhouMentionId)) {
+    throw new Error('bots-chart: 还没有配置小舟在这个群里的 member_openid，targets 里的 xiaozhou 不能转成真 mention');
+  }
   if (/<\s*\/?\s*qqbot-at-user\b/i.test(raw)) {
     throw new Error('bots-chart: 正文不能自带 <qqbot-at-user> 标记；真 @ 只能由桥按 targets 生成');
   }
   const mentions = { peer: `<qqbot-at-user id="${peerMentionId}" />` };
+  if (xiaozhouMentionId) mentions.xiaozhou = `<qqbot-at-user id="${xiaozhouMentionId}" />`;
   if (ownerMentionId) mentions.owner = `<qqbot-at-user id="${ownerMentionId}" />`;
   const tags = targetKeys.map((key) => mentions[key]).join(' ');
-  const body = stripLeadingMentionSalutations(raw, [name, OWNER_MENTION_NAME]);
+  const body = stripLeadingMentionSalutations(raw, [name, xiaozhouName || XIAOZHOU_NAME, OWNER_MENTION_NAME]);
   const gap = body && !/^[，,、：:！!？?。.~～\-—]/u.test(body) ? ' ' : '';
-  const mentioned = { peer: targetKeys.includes('peer'), owner: targetKeys.includes('owner') };
+  const mentioned = {
+    peer: targetKeys.includes('peer'),
+    xiaozhou: targetKeys.includes('xiaozhou'),
+    owner: targetKeys.includes('owner'),
+  };
   return {
     text: body ? `${tags}${gap}${body}` : `${tags} `,
     targets: targetKeys,
@@ -172,7 +186,7 @@ export function formatGroupProactiveReply(peer, reply, options = {}) {
 // ── 主动消息回执：最近成功的投递 + 今日计数（只写本地状态，不含 secret） ──────
 
 export const PROACTIVE_RECEIPT_LIMIT = 5;
-const RECEIPT_TARGETS = ['peer', 'owner'];
+const RECEIPT_TARGETS = GROUP_TARGET_KEYS;
 const orderedTargets = (raw) => RECEIPT_TARGETS.filter((key) => Array.isArray(raw) && raw.includes(key));
 const emptyDaily = (day) => ({ day, owner: 0, group: 0, groupMentionedPeer: 0, groupMentionedOwner: 0, groupFallback: 0 });
 
@@ -591,6 +605,19 @@ export function installQqBridge(ctx, { callPet }) {
       ? (config?.allowedBotPeers || []).find((candidate) => candidate.openid === senderId) || null
       : null;
     if (msg.senderIsBot === true && (!peer || msg.kind !== 'group')) {
+      if (msg.kind === 'group') {
+        // 诊断：记下群里出现但不在白名单里的机器人发送者（senderId 是本机器人视角下的成员号），
+        // 方便主人核对身份表；不进入大肥鱼的记忆，也不回复。
+        const groupOpenid = typeof msg.groupOpenid === 'string' ? msg.groupOpenid : '';
+        if (!state.unlistedBotSenders || typeof state.unlistedBotSenders !== 'object') state.unlistedBotSenders = {};
+        state.unlistedBotSenders[senderId] = {
+          senderName: String(msg.senderName || msg.author?.username || '').slice(0, 40),
+          groupOpenid,
+          addressed: isAddressed(msg),
+          count: (Number(state.unlistedBotSenders[senderId]?.count) || 0) + 1,
+          lastAt: new Date().toISOString(),
+        };
+      }
       state.counts.ignored += 1;
       persist();
       return;
@@ -798,7 +825,7 @@ export function installQqBridge(ctx, { callPet }) {
   }
 
   // ── 主动群聊：大肥鱼的 QQ 机器人 → 已认领的三人小群（收件人只看结构化 targets） ──
-  // peer=小鲸，owner=主人，可单选或全选；真 @ 一律由 formatGroupProactiveReply 按 targets 生成，
+  // peer=小鲸，xiaozhou=小舟，owner=主人，可单选或任意组合；真 @ 一律由 formatGroupProactiveReply 按 targets 生成，
   // 返回的 mentioned 是桥实际生成的结果，回执 source='targets' 留作可查凭证。
   async function sendGroupProactive(text, options = {}) {
     const raw = String(text ?? '').trim();
@@ -813,8 +840,10 @@ export function installQqBridge(ctx, { callPet }) {
       const peer = (config?.allowedBotPeers || []).find((candidate) => candidate.name === '小鲸')
         || (config?.allowedBotPeers || [])[0];
       if (!peer) throw new Error('没有配置白名单伙伴小鲸，群主动消息不知道要 @ 谁');
+      const xiaozhouPeer = (config?.allowedBotPeers || []).find((candidate) => candidate.name === '小舟') || null;
       const out = formatGroupProactiveReply(peer, raw, {
         ownerMentionId: typeof state.groupOwnerSenderId === 'string' ? state.groupOwnerSenderId : '',
+        xiaozhouPeer,
         targets: options?.targets,
       });
       if (Array.from(out.text).length > 2000) throw new Error('加 @ 后的 Markdown 超过 2000 字');
@@ -826,6 +855,7 @@ export function installQqBridge(ctx, { callPet }) {
       state.counts.groupProactiveTargeted += 1;
       if (out.mentioned.owner) state.counts.groupProactiveOwnerAt += 1;
       if (out.mentioned.peer && out.mentioned.owner) state.counts.groupProactiveBothAt += 1;
+      if (out.mentioned.xiaozhou) state.counts.groupProactiveXiaozhouAt = (state.counts.groupProactiveXiaozhouAt || 0) + 1;
       const sentAt = new Date();
       const messageId = result?.id ?? result?.message?.id ?? result?.messageId ?? '';
       state.lastGroupProactiveAt = sentAt.toISOString();
@@ -838,7 +868,7 @@ export function installQqBridge(ctx, { callPet }) {
         at: sentAt,
       }));
       persist();
-      note(`group proactive sent (${Array.from(raw).length} chars, targets=${out.targets.join('+')}, mentioned=${out.mentioned.peer ? 'peer' : ''}${out.mentioned.owner ? '+owner' : ''})`);
+      note(`group proactive sent (${Array.from(raw).length} chars, targets=${out.targets.join('+')}, mentioned=${RECEIPT_TARGETS.filter((key) => out.mentioned[key]).join('+')})`);
       return {
         ok: true,
         messageId,

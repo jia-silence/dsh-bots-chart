@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { recallGuestMemory, appendGuestDiary } from './memory.mjs';
 
 export const PASSIVE_TTL_MS = 15 * 60_000;
 export const CLAIM_TTL_MS = 5 * 60_000;
@@ -16,6 +17,14 @@ export const MAX_INPUT_CHARS = 2000;
 export const MAX_REPLY_CHARS = 2000;
 export const MAX_SEEN = 1000;
 export const MAX_TASKS = 500;
+export const MAX_RECENT_MESSAGES = 20;
+export const MAX_CONTEXT_MESSAGES = 10;
+export const MAX_CONTEXT_ENTRY_CHARS = 300;
+export const KNOCK_INTERVAL_MS = 4 * 60 * 60_000;
+export const KNOCK_TTL_MS = 15 * 60_000;
+export const MAX_KNOCK_CHARS = 300;
+// A QQ send that never settles must not leave the task stuck in "sending" forever.
+export const SEND_TIMEOUT_MS = 30_000;
 
 export function defaultProfileDir(env = process.env) {
   return env.DSH_GUEST_DIR
@@ -113,6 +122,28 @@ function guestConfig(config, guestId) {
   return cfg;
 }
 
+/**
+ * Partner bots configured for a guest, in the guest's OWN member_openid view:
+ * [{ name: '小鲸', openid: '...' }, ...]. A map { 小鲸: '...' } is accepted too.
+ * This is an identity table for rendering real @ mentions (and naming who spoke),
+ * NOT an access-control whitelist: see acceptIncoming.
+ */
+export function guestPeers(cfg) {
+  const raw = cfg?.peers;
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' ? Object.entries(raw).map(([name, openid]) => ({ name, openid })) : [];
+  const out = [];
+  for (const item of list) {
+    const name = typeof item?.name === 'string' ? item.name.trim() : '';
+    const openid = typeof item?.openid === 'string' ? item.openid.trim() : '';
+    if (!name || !/^[A-Za-z0-9_-]{8,64}$/.test(openid)) continue;
+    if (out.some((p) => p.name === name || p.openid === openid)) continue;
+    out.push({ name, openid });
+  }
+  return out;
+}
+
 export function ensureGuestState(state, config, guestId) {
   const cfg = guestConfig(config, guestId);
   if (!state.guests[guestId]) {
@@ -136,6 +167,15 @@ export function ensureGuestState(state, config, guestId) {
       lastErrorAt: null,
     };
   }
+  if (!Array.isArray(state.guests[guestId].recent)) state.guests[guestId].recent = [];
+  if (!state.guests[guestId].knownMentions || typeof state.guests[guestId].knownMentions !== 'object') state.guests[guestId].knownMentions = {};
+  delete state.guests[guestId].peerReplies;
+  if (!('heartbeat' in state.guests[guestId])) state.guests[guestId].heartbeat = null;
+  const st = state.guests[guestId].stats;
+  if (st) {
+    if (!Number.isFinite(st.knockSent)) st.knockSent = 0;
+    if (!Number.isFinite(st.knockSkipped)) st.knockSkipped = 0;
+  }
   return state.guests[guestId];
 }
 
@@ -151,10 +191,15 @@ function iso(now) {
   return new Date(now).toISOString();
 }
 
-/** Parse @-addressing from the normalized QQ message. Bot/self senders are never accepted. */
-export function isAddressedToSelf(msg) {
+/**
+ * Parse @-addressing from the normalized QQ message. Bot senders are rejected unless
+ * allowBotSender is set (guests that configured partner bots use the same @ signals:
+ * GROUP_AT_MESSAGE_CREATE / is_you mention / addressed flag).
+ */
+export function isAddressedToSelf(msg, options = {}) {
   if (!msg || msg.kind !== 'group') return false;
-  if (msg.senderIsBot === true || msg.author?.bot === true || msg.author?.user_openid === 'bot') return false;
+  const botSender = msg.senderIsBot === true || msg.author?.bot === true || msg.author?.user_openid === 'bot';
+  if (botSender && options.allowBotSender !== true) return false;
   if (msg.rawEventType === 'GROUP_AT_MESSAGE_CREATE') return true;
   if (msg.__dshPetQqAddressedToBot === true) return true;
   return Array.isArray(msg.mentions) && msg.mentions.some((m) => m && m.is_you === true);
@@ -172,6 +217,135 @@ export function stripMentionMarkers(text) {
   let out = String(text ?? '');
   for (const re of MENTION_MARKERS) out = out.replace(re, ' ');
   return out.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Read the same reply control markers 大肥鱼 uses, at the start of a guest reply:
+ *   【不回】            -> stay silent (nothing is sent)
+ *   【不@小鲸】/【不@】 -> send the body but strip QQ mention tags and literal @名字
+ * Without a marker the reply is returned as-is. Inline mentions in the middle of a
+ * sentence are not control markers; only a leading one is.
+ */
+export function prepareGuestReply(raw, { peers = [] } = {}) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { silent: true, text: '', noMention: false, suppressed: [] };
+  if (/^(?:\*\*|__)?\s*【\s*不回\s*】(?:\*\*|__)?/u.test(text)) {
+    return { silent: true, text: '', noMention: true, suppressed: [] };
+  }
+  const marker = text.match(/^(?:\*\*|__)?\s*【\s*不\s*[@＠]\s*([^】\n]{0,24}?)\s*】(?:\*\*|__)?/u);
+  if (!marker) return { silent: false, text, noMention: false, suppressed: [] };
+  const targetName = marker[1].trim();
+  const names = targetName
+    ? [targetName]
+    : [
+      ...(Array.isArray(peers) ? peers : []).map((p) => String(p?.name || '').trim()).filter(Boolean),
+      '主人',
+    ];
+  let body = text.slice(marker[0].length).replace(/<qqbot-at-user\b[^>]*>(?:<\/qqbot-at-user>)?/giu, ' ');
+  for (const name of names) {
+    if (!name) continue;
+    body = body.replace(new RegExp(`[@＠]\\s*${escapeRegExp(name)}`, 'gu'), ' ');
+  }
+  body = body.replace(/^[\s，,、：:；;！!]+/u, '').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  if (!body) return { silent: true, text: '', noMention: true, suppressed: [] };
+  return targetName
+    ? { silent: false, text: body, noMention: false, suppressed: [targetName] }
+    : { silent: false, text: body, noMention: true, suppressed: [] };
+}
+
+/**
+ * Turn literal "@小鲸" / "@大肥鱼" / "@主人" in a guest reply into QQ markdown mention
+ * tags, using the guest's own member_openid view. Only configured names are converted;
+ * "@小鲸鱼" stays text. Returns { text, mentions } where mentions lists converted names.
+ */
+export function renderGuestMentions(text, { peers = [], ownerOpenid = '', ownerName = '主人' } = {}) {
+  const raw = String(text ?? '');
+  const targets = [];
+  for (const p of Array.isArray(peers) ? peers : []) {
+    const name = typeof p?.name === 'string' ? p.name.trim() : '';
+    const id = typeof p?.openid === 'string' ? p.openid.trim() : '';
+    if (name && /^[A-Za-z0-9_-]{8,64}$/.test(id)) targets.push({ name, id });
+  }
+  const owner = String(ownerOpenid || '').trim();
+  if (ownerName && /^[A-Za-z0-9_-]{8,64}$/.test(owner) && !targets.some((t) => t.name === ownerName)) {
+    targets.push({ name: ownerName, id: owner });
+  }
+  if (!targets.length) return { text: raw, mentions: [] };
+  targets.sort((a, b) => b.name.length - a.name.length);
+  const ids = new Map(targets.map((t) => [t.name, t.id]));
+  const mentions = [];
+  const pattern = new RegExp(`[@＠](${targets.map((t) => escapeRegExp(t.name)).join('|')})(?![A-Za-z0-9_\\u4e00-\\u9fff])`, 'gu');
+  const rendered = raw.replace(pattern, (match, name) => {
+    const id = ids.get(name);
+    if (!id) return match;
+    if (!mentions.includes(name)) mentions.push(name);
+    return `<qqbot-at-user id="${id}" />`;
+  });
+  return { text: rendered, mentions };
+}
+
+function clipCodePoints(text, max) {
+  const chars = Array.from(String(text ?? ''));
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
+}
+
+function recordMentions(gs, msg) {
+  for (const m of Array.isArray(msg?.mentions) ? msg.mentions : []) {
+    if (!m || m.is_you === true) continue;
+    const id = String(m.member_openid || m.id || m.user_openid || m.openid || '').trim();
+    const name = String(m.username || m.nickname || m.name || '').trim();
+    if (id && name) gs.knownMentions[name] = id;
+  }
+}
+
+function recordRecent(gs, msg, text, now) {
+  const messageId = String(msg?.messageId || msg?.id || '').trim();
+  if (!messageId) return false;
+  if (gs.recent.some((e) => e.messageId === messageId)) return false;
+  const senderId = String(msg?.senderId || msg?.author?.member_openid || msg?.author?.id || '').trim();
+  let senderLabel = '群成员';
+  if (senderId && senderId === gs.binding?.ownerOpenid) senderLabel = '主人';
+  else if (msg?.senderIsBot === true || msg?.author?.bot === true) senderLabel = '伙伴机器人';
+  else if (msg?.senderName) senderLabel = String(msg.senderName).slice(0, 40);
+  let body = String(text || '').trim();
+  if (!body && Array.isArray(msg?.attachments) && msg.attachments.length) body = '[非文本消息]';
+  if (!body) return false;
+  gs.recent.push({
+    messageId,
+    senderId,
+    senderLabel,
+    senderIsBot: msg?.senderIsBot === true || msg?.author?.bot === true,
+    text: clipCodePoints(body, MAX_CONTEXT_ENTRY_CHARS),
+    at: iso(now),
+    rawEventType: msg?.rawEventType || null,
+  });
+  if (gs.recent.length > MAX_RECENT_MESSAGES) gs.recent.splice(0, gs.recent.length - MAX_RECENT_MESSAGES);
+  return true;
+}
+
+/**
+ * Parse a 4-hour guest heartbeat answer. The model chooses one of four fixed
+ * decisions; the bridge (not the model) maps it to fixed mention targets.
+ */
+export function parseKnockReply(raw) {
+  const cleaned = String(raw ?? '').replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return { action: 'skip', decision: 'none', body: '' };
+  const lines = cleaned.split('\n');
+  const first = lines[0].trim();
+  const m = first.match(/^[【\[]?\s*(提醒小鲸|提醒主人|提醒两位|不敲门)\s*[】\]]?(.*)$/u);
+  if (!m) return { action: 'invalid', decision: 'none', reason: 'format' };
+  const label = m[1];
+  if (label === '不敲门') return { action: 'skip', decision: 'none', body: '' };
+  const decision = label === '提醒小鲸' ? 'peer' : label === '提醒主人' ? 'owner' : 'both';
+  const body = stripMentionMarkers([m[2] || '', ...lines.slice(1)].join('\n')).trim();
+  if (!body) return { action: 'invalid', decision, reason: 'empty_body' };
+  if (Array.from(body).length > MAX_KNOCK_CHARS) return { action: 'invalid', decision, reason: 'too_long' };
+  const targets = decision === 'peer' ? ['peer'] : decision === 'owner' ? ['owner'] : ['peer', 'owner'];
+  return { action: 'knock', decision, targets, body };
 }
 
 export function beginClaim(state, config, guestId, now = Date.now()) {
@@ -251,12 +425,22 @@ function pruneTasks(state) {
 export function acceptIncoming(state, config, guestId, msg, now = Date.now()) {
   const gs = ensureGuestState(state, config, guestId);
   const cfg = guestConfig(config, guestId);
-  if (!isAddressedToSelf(msg)) return { kind: 'ignored', reason: 'not_addressed' };
-
   const groupOpenid = String(msg.groupOpenid || (msg.replyTarget?.scope === 'group' ? msg.replyTarget.targetId : '') || '').trim();
   const senderId = String(msg.senderId || msg.author?.member_openid || msg.author?.id || '').trim();
   const messageId = String(msg.messageId || msg.id || '').trim();
   const text = stripMentionMarkers(msg.content || msg.raw?.content || '');
+
+  // Keep the latest group messages as context even when they are not addressed to us.
+  // This only applies to the already-bound group; no context is stored before binding.
+  let contextCaptured = false;
+  if (msg?.kind === 'group' && groupOpenid && messageId && gs.binding && gs.binding.groupOpenid === groupOpenid) {
+    recordMentions(gs, msg);
+    contextCaptured = recordRecent(gs, msg, text, now);
+  }
+
+  if (!isAddressedToSelf(msg, { allowBotSender: true })) {
+    return contextCaptured ? { kind: 'ignored', reason: 'not_addressed', contextCaptured: true } : { kind: 'ignored', reason: 'not_addressed' };
+  }
   if (!groupOpenid || !senderId || !messageId) return { kind: 'ignored', reason: 'missing_fields' };
 
   // Claim is allowed before any binding exists and even while scheduling is off.
@@ -288,7 +472,16 @@ export function acceptIncoming(state, config, guestId, msg, now = Date.now()) {
 
   if (!gs.binding) return { kind: 'ignored', reason: 'not_bound' };
   if (gs.binding.groupOpenid !== groupOpenid) return { kind: 'ignored', reason: 'group_not_allowed' };
-  if (gs.binding.ownerOpenid !== senderId) return { kind: 'ignored', reason: 'sender_not_owner' };
+  const isOwner = gs.binding.ownerOpenid === senderId;
+  // No sender whitelist: anyone who really @s the guest inside its bound group is heard
+  // (the owner and the partner bots live in this group). The identity table only supplies
+  // a stable partner name; unknown senders fall back to their QQ nickname.
+  const knownPeer = isOwner ? null : guestPeers(cfg).find((p) => p.openid === senderId) || null;
+  const peer = isOwner ? null : {
+    name: knownPeer?.name
+      || String(msg.senderName || msg.author?.username || '').trim().slice(0, 40)
+      || '伙伴',
+  };
   if (!state.masterEnabled || !gs.enabled) {
     gs.stats.ignored += 1;
     return { kind: 'ignored', reason: 'disabled' };
@@ -319,12 +512,14 @@ export function acceptIncoming(state, config, guestId, msg, now = Date.now()) {
     bindingEpoch: gs.binding.epoch,
     groupOpenid,
     senderOpenid: senderId,
+    peerName: peer?.name || null,
     replyTarget: {
       scope: 'group',
       targetId: groupOpenid,
       msgId: messageId,
     },
     text,
+    context: gs.recent.filter((e) => e.messageId !== messageId).slice(-MAX_CONTEXT_MESSAGES).map((e) => ({ ...e })),
   };
   state.tasks[taskId] = task;
   state.queue.push(taskId);
@@ -350,13 +545,25 @@ function finishTask(state, task, status, now, patch = {}) {
   Object.assign(task, patch);
 }
 
+function withSendTimeout(promise, label, timeoutMs = SEND_TIMEOUT_MS) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`send_timeout:${label}`)), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
 /**
  * In-process bridge. Single pump guarantees one adapter run at a time across all guests.
  * `transport` contract: optional start(signal)/stop()/onMessage(fn), sendText(target,text)->Promise<{id?}>.
  * `adapter` contract: generate({ task, guest, config, signal })->Promise<string>.
  */
 export class GuestBridge {
-  constructor({ dir, config, state, adapter, transport, logger = console, now = Date.now, autoPump = true }) {
+  constructor({
+    dir, config, state, adapter, transport, logger = console, now = Date.now, autoPump = true,
+    heartbeatCheckMs = 0, knockIntervalMs = KNOCK_INTERVAL_MS, knockTtlMs = KNOCK_TTL_MS,
+  }) {
     this.dir = dir;
     this.config = config;
     this.state = state;
@@ -365,10 +572,14 @@ export class GuestBridge {
     this.logger = logger;
     this.now = now;
     this.autoPump = autoPump;
+    this.heartbeatCheckMs = heartbeatCheckMs;
+    this.knockIntervalMs = knockIntervalMs;
+    this.knockTtlMs = knockTtlMs;
     this.pumping = false;
     this.stopped = false;
     this.unsubscribe = null;
     this.abort = null;
+    this.heartbeatTimer = null;
   }
 
   persist() {
@@ -381,17 +592,43 @@ export class GuestBridge {
   }
 
   async start() {
+    // A task persisted as "sending" from a previous process/hung call can never be confirmed;
+    // after the send timeout it is marked unknown (never retried, the platform may have delivered it).
+    const startedNow = this.now();
+    let recovered = false;
+    for (const task of Object.values(this.state.tasks || {})) {
+      if (task?.status !== 'sending') continue;
+      const startedMs = Date.parse(task.outbox?.startedAt || '');
+      if (Number.isFinite(startedMs) && startedNow - startedMs < SEND_TIMEOUT_MS) continue;
+      const gs = ensureGuestState(this.state, this.config, task.guestId);
+      gs.stats.unknown += 1;
+      gs.lastError = 'unknown:send_timeout';
+      gs.lastErrorAt = iso(startedNow);
+      finishTask(this.state, task, 'unknown', startedNow, {
+        outbox: { ...(task.outbox || {}), status: 'unknown', failedAt: iso(startedNow) },
+      });
+      recovered = true;
+    }
+    if (recovered) this.persist();
     if (this.transport?.onMessage) this.unsubscribe = this.transport.onMessage((msg) => this.handleMessage(msg));
     if (this.transport?.start) {
       this.abort = new AbortController();
       Promise.resolve(this.transport.start(this.abort.signal)).catch((error) => this.logger?.warn?.(`guest transport stopped: ${safeMessage(error)}`));
     }
     if (this.autoPump) void this.pump();
+    if (this.heartbeatCheckMs > 0) {
+      this.heartbeatTimer = setInterval(() => {
+        this.heartbeatTick().catch((error) => this.logger?.warn?.(`guest heartbeat error: ${safeMessage(error)}`));
+      }, this.heartbeatCheckMs);
+      this.heartbeatTimer.unref?.();
+      void this.heartbeatTick().catch((error) => this.logger?.warn?.(`guest heartbeat error: ${safeMessage(error)}`));
+    }
     return this;
   }
 
   async stop() {
     this.stopped = true;
+    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     try { this.unsubscribe?.(); } catch { /* ignore */ }
     this.abort?.abort();
     try { await this.transport?.stop?.(); } catch { /* ignore */ }
@@ -405,7 +642,7 @@ export class GuestBridge {
     for (const guestId of Object.keys(this.config.guests || {})) {
       try {
         const event = acceptIncoming(this.state, this.config, guestId, msg, this.now());
-        if (event.kind !== 'ignored' || event.reason === 'disabled' || event.reason === 'claim_mismatch' || event.reason === 'claim_unavailable') changed = true;
+        if (event.kind !== 'ignored' || event.contextCaptured === true || event.reason === 'disabled' || event.reason === 'claim_mismatch' || event.reason === 'claim_unavailable') changed = true;
         events.push({ guestId, ...event });
       } catch (error) {
         this.logger?.warn?.(`guest intake error (${guestId}): ${safeMessage(error)}`);
@@ -419,13 +656,79 @@ export class GuestBridge {
 
   nextQueued(now = this.now()) {
     const q = this.state.queue;
-    while (q.length) {
-      const id = q.shift();
-      const task = this.state.tasks[id];
-      if (!task || task.status !== 'queued') continue;
-      return task;
+    let knockIdx = -1;
+    for (let i = 0; i < q.length; i += 1) {
+      const task = this.state.tasks[q[i]];
+      if (!task || task.status !== 'queued') { q.splice(i, 1); i -= 1; continue; }
+      // Passive replies always run before a heartbeat knock.
+      if (task.kind !== 'knock') {
+        q.splice(i, 1);
+        return task;
+      }
+      if (knockIdx < 0) knockIdx = i;
+    }
+    if (knockIdx >= 0) {
+      const [id] = q.splice(knockIdx, 1);
+      return this.state.tasks[id] || null;
     }
     return null;
+  }
+
+  /**
+   * 4-hour heartbeat scheduler. First beat is one full interval after the guest
+   * is enabled/bound; missed beats are not accumulated. Only one knock task per
+   * guest may wait/run at a time. The persisted nextDueAt keeps cadence across restarts.
+   */
+  async heartbeatTick() {
+    if (this.stopped) return;
+    const now = this.now();
+    this.reload();
+    let changed = false;
+    let enqueued = false;
+    for (const guestId of Object.keys(this.config.guests || {})) {
+      const cfg = this.config.guests[guestId];
+      if (!cfg?.appId || !cfg?.appSecret) continue;
+      const gs = ensureGuestState(this.state, this.config, guestId);
+      if (!gs.heartbeat || typeof gs.heartbeat !== 'object') {
+        gs.heartbeat = {
+          enabled: true, nextDueAt: now + this.knockIntervalMs, lastBeatAt: null,
+          lastDecisionAt: null, lastResult: null, lastKnockAt: null, beats: 0,
+        };
+        changed = true;
+      }
+      if (!this.state.masterEnabled || !gs.enabled || !gs.binding) continue;
+      if (this.transport && this.transport.connected === false) continue;
+      if (now < gs.heartbeat.nextDueAt) continue;
+      gs.heartbeat.nextDueAt = now + this.knockIntervalMs;
+      gs.heartbeat.lastBeatAt = iso(now);
+      gs.heartbeat.beats = (gs.heartbeat.beats || 0) + 1;
+      changed = true;
+      const activeKnock = Object.values(this.state.tasks).some((t) => t.guestId === guestId && t.kind === 'knock' && ['queued', 'running', 'sending'].includes(t.status));
+      if (activeKnock) {
+        gs.heartbeat.lastResult = 'skipped_previous_active';
+        continue;
+      }
+      const taskId = `k_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const task = {
+        id: taskId,
+        guestId,
+        kind: 'knock',
+        status: 'queued',
+        createdAt: now,
+        expiresAt: now + this.knockTtlMs,
+        bindingEpoch: gs.binding.epoch,
+        groupOpenid: gs.binding.groupOpenid,
+        senderOpenid: gs.binding.ownerOpenid,
+        text: '',
+        context: (gs.recent || []).slice(-MAX_CONTEXT_MESSAGES).map((e) => ({ ...e })),
+      };
+      this.state.tasks[taskId] = task;
+      this.state.queue.push(taskId);
+      pruneTasks(this.state);
+      enqueued = true;
+    }
+    if (changed) this.persist();
+    if (enqueued && this.autoPump) void this.pump();
   }
 
   async pump() {
@@ -453,13 +756,43 @@ export class GuestBridge {
     const cfg = guestConfig(this.config, task.guestId);
     const block = canRunTask(this.state, this.config, task, now);
     if (block) {
-      if (block === 'expired') gs.stats.expired += 1;
+      if (block === 'expired') {
+        gs.stats.expired += 1;
+        if (task.kind === 'knock' && gs.heartbeat) gs.heartbeat.lastResult = 'expired:queued';
+      }
       finishTask(this.state, task, block === 'expired' ? 'expired' : 'cancelled', now, { lastError: block });
       return;
     }
 
     task.status = 'running';
     task.startedAt = iso(now);
+    // Refresh the context snapshot right before the model runs. Never include the
+    // message currently being answered in its own background context.
+    task.context = (gs.recent || [])
+      .filter((e) => !task.replyTarget || e.messageId !== task.replyTarget.msgId)
+      .slice(-MAX_CONTEXT_MESSAGES)
+      .map((e) => ({ ...e }));
+    // Load the guest's own memory (core.md + public diary recall) BEFORE the model
+    // runs. Fail-soft: a missing/broken memory directory must not block QQ replies.
+    let memory = null;
+    try {
+      memory = await recallGuestMemory(cfg);
+      if (memory?.ok) {
+        gs.lastMemoryError = null;
+        task.memory = { core: Boolean(memory.core), entries: memory.entries.length };
+      } else if (memory?.skipped) {
+        task.memory = 'skipped';
+      } else {
+        gs.lastMemoryError = memory?.error || 'memory_error';
+        task.memory = 'error';
+        this.logger?.warn?.(`guest memory recall failed (${task.id}): ${gs.lastMemoryError}`);
+      }
+    } catch (error) {
+      memory = { ok: false, core: '', entries: [], error: safeMessage(error) };
+      gs.lastMemoryError = safeMessage(error);
+      task.memory = 'error';
+      this.logger?.warn?.(`guest memory recall failed (${task.id}): ${gs.lastMemoryError}`);
+    }
     this.persist();
 
     let replyRaw;
@@ -471,6 +804,7 @@ export class GuestBridge {
         guestConfig: cfg,
         state: this.state,
         config: this.config,
+        memory,
       });
     } catch (error) {
       this.reload();
@@ -480,6 +814,7 @@ export class GuestBridge {
       gs.stats.failed += 1;
       gs.lastError = `adapter_failed:${safeMessage(error)}`;
       gs.lastErrorAt = iso(at);
+      if (task.kind === 'knock' && gs.heartbeat) gs.heartbeat.lastResult = 'adapter_failed';
       finishTask(this.state, task, 'failed', at, { lastError: safeMessage(error) });
       this.logger?.warn?.(`guest adapter failed (${task.id}): ${safeMessage(error)}`);
       return;
@@ -491,12 +826,122 @@ export class GuestBridge {
     const after = this.now();
     const blockAfter = canRunTask(this.state, this.config, task, after);
     if (blockAfter) {
-      if (blockAfter === 'expired') gs.stats.expired += 1;
+      if (blockAfter === 'expired') {
+        gs.stats.expired += 1;
+        if (task.kind === 'knock' && gs.heartbeat) gs.heartbeat.lastResult = 'expired:running';
+      }
       finishTask(this.state, task, blockAfter === 'expired' ? 'expired' : 'cancelled', after, { lastError: blockAfter });
       return;
     }
 
-    const reply = stripMentionMarkers(replyRaw);
+    if (task.kind === 'knock') {
+      const parsed = parseKnockReply(replyRaw);
+      const beat = gs.heartbeat || (gs.heartbeat = {});
+      const skipKnock = (reason) => {
+        gs.stats.silent += 1;
+        gs.stats.knockSkipped = (gs.stats.knockSkipped || 0) + 1;
+        beat.lastDecisionAt = iso(after);
+        beat.lastResult = reason === 'none' ? 'skip:none' : `skip:${reason}`;
+        if (['format', 'empty_body', 'too_long'].includes(reason)) {
+          gs.lastError = `invalid_knock_reply:${reason}`;
+          gs.lastErrorAt = iso(after);
+        }
+        pruneTasks(this.state);
+        finishTask(this.state, task, 'silent', after, {
+          knockDecision: parsed.decision || 'none',
+          lastError: ['format', 'empty_body', 'too_long'].includes(reason) ? `invalid_knock_reply:${reason}` : undefined,
+        });
+      };
+      if (parsed.action !== 'knock') {
+        skipKnock(parsed.action === 'skip' ? 'none' : parsed.reason);
+        return;
+      }
+      const ownerId = gs.binding.ownerOpenid;
+      const known = gs.knownMentions || {};
+      const peerId = guestPeers(cfg).find((p) => p.name === '小鲸')?.openid
+        || known['小鲸'] || Object.entries(known).find(([name]) => name.includes('小鲸'))?.[1] || '';
+      if (parsed.targets.includes('peer') && !peerId) {
+        skipKnock('unknown_peer_mention_id');
+        return;
+      }
+      if (!this.transport?.sendProactive) {
+        gs.stats.failed += 1;
+        gs.lastError = 'no_transport';
+        gs.lastErrorAt = iso(after);
+        beat.lastDecisionAt = iso(after);
+        beat.lastResult = 'failed:no_transport';
+        finishTask(this.state, task, 'failed', after, { lastError: 'no_transport' });
+        return;
+      }
+      const tags = [];
+      if (parsed.targets.includes('peer')) tags.push(`<qqbot-at-user id="${peerId}" />`);
+      if (parsed.targets.includes('owner')) tags.push(`<qqbot-at-user id="${ownerId}" />`);
+      const markdown = `${tags.join(' ')} ${parsed.body}`;
+      const target = { scope: 'group', targetId: task.groupOpenid };
+
+      // Persist the intent BEFORE sending. A heartbeat knock is never retried: a
+      // failure after this point is `unknown` and waits for the next 4-hour beat.
+      task.status = 'sending';
+      task.knock = { decision: parsed.decision, targets: parsed.targets, body: parsed.body };
+      task.reply = markdown;
+      task.outbox = {
+        status: 'sending', startedAt: iso(after), target: task.groupOpenid,
+        chars: Array.from(parsed.body).length, targets: parsed.targets, kind: 'knock',
+      };
+      this.persist();
+      try {
+        const result = await withSendTimeout(this.transport.sendProactive(target, markdown), 'proactive');
+        this.reload();
+        task = this.state.tasks[task.id] || task;
+        gs = ensureGuestState(this.state, this.config, task.guestId);
+        const sentAt = this.now();
+        const hb = gs.heartbeat || (gs.heartbeat = {});
+        gs.stats.knockSent = (gs.stats.knockSent || 0) + 1;
+        gs.lastError = null;
+        gs.lastErrorAt = null;
+        hb.lastDecisionAt = iso(sentAt);
+        hb.lastResult = `sent:${parsed.decision}`;
+        hb.lastKnockAt = iso(sentAt);
+        finishTask(this.state, task, 'replied', sentAt, {
+          reply: markdown,
+          outbox: { ...task.outbox, status: 'sent', sentAt: iso(sentAt), receiptId: String(result?.id || result?.messageId || '') },
+        });
+        const diary = await appendGuestDiary(cfg, {
+          kind: 'event',
+          text: `4小时心跳：${parsed.decision === 'peer' ? '提醒小鲸' : parsed.decision === 'owner' ? '提醒主人' : '提醒两位'}：${parsed.body}`,
+          source: 'QQ客座桥·4小时心跳',
+          visibility: 'public',
+          tags: ['heartbeat', 'qq'],
+        });
+        if (diary?.ok) gs.lastMemoryError = null;
+        else if (diary && !diary.skipped) {
+          gs.lastMemoryError = diary.error || 'diary_append_failed';
+          this.logger?.warn?.(`guest diary append failed (${task.id}): ${diary.error}`);
+        }
+      } catch (error) {
+        this.reload();
+        task = this.state.tasks[task.id] || task;
+        gs = ensureGuestState(this.state, this.config, task.guestId);
+        const at = this.now();
+        const hb = gs.heartbeat || (gs.heartbeat = {});
+        gs.stats.unknown += 1;
+        gs.lastError = 'unknown:send_maybe_delivered';
+        gs.lastErrorAt = iso(at);
+        hb.lastDecisionAt = iso(at);
+        hb.lastResult = 'unknown:send_maybe_delivered';
+        finishTask(this.state, task, 'unknown', at, {
+          reply: markdown,
+          outbox: { ...task.outbox, status: 'unknown', failedAt: iso(at) },
+        });
+        this.logger?.warn?.(`guest knock send result unknown (${task.id}); not retrying`);
+      }
+      return;
+    }
+
+    // A guest may choose to stay quiet like 大肥鱼: a leading 【不回】 sends nothing.
+    // A leading 【不@某人】 / 【不@】 keeps the body but suppresses every real @ mention.
+    const prepared = prepareGuestReply(replyRaw, { peers: guestPeers(cfg) });
+    const reply = prepared.silent ? '' : stripMentionMarkers(prepared.text);
     if (!reply) {
       gs.stats.silent += 1;
       finishTask(this.state, task, 'silent', after);
@@ -509,7 +954,22 @@ export class GuestBridge {
       finishTask(this.state, task, 'failed', after, { lastError: 'reply_too_long' });
       return;
     }
-    if (!this.transport?.sendText) {
+    const rendered = prepared.noMention
+      ? { text: reply, mentions: [] }
+      : renderGuestMentions(reply, {
+        peers: guestPeers(cfg).filter((p) => !prepared.suppressed.includes(p.name)),
+        ownerOpenid: prepared.suppressed.includes('主人') ? '' : gs.binding.ownerOpenid,
+      });
+    const useMarkdown = rendered.mentions.length > 0 && typeof this.transport?.sendMarkdownReply === 'function';
+    const outgoing = useMarkdown ? rendered.text : reply;
+    if (Array.from(outgoing).length > MAX_REPLY_CHARS) {
+      gs.stats.failed += 1;
+      gs.lastError = 'reply_too_long';
+      gs.lastErrorAt = iso(after);
+      finishTask(this.state, task, 'failed', after, { lastError: 'reply_too_long' });
+      return;
+    }
+    if (useMarkdown ? !this.transport?.sendMarkdownReply : !this.transport?.sendText) {
       gs.stats.failed += 1;
       gs.lastError = 'no_transport';
       finishTask(this.state, task, 'failed', after, { lastError: 'no_transport' });
@@ -519,10 +979,15 @@ export class GuestBridge {
     // Persist the intent BEFORE sending. Once send is attempted, never retry: an error after
     // this point is `unknown` (the platform may have delivered it).
     task.status = 'sending';
-    task.outbox = { status: 'sending', startedAt: iso(after), target: task.groupOpenid, chars: Array.from(reply).length };
+    task.outbox = {
+      status: 'sending', startedAt: iso(after), target: task.groupOpenid, chars: Array.from(outgoing).length,
+      mentions: rendered.mentions, via: useMarkdown ? 'markdown' : 'text',
+    };
     this.persist();
     try {
-      const result = await this.transport.sendText(task.replyTarget, reply);
+      const result = useMarkdown
+        ? await withSendTimeout(this.transport.sendMarkdownReply(task.replyTarget, outgoing), 'markdown')
+        : await withSendTimeout(this.transport.sendText(task.replyTarget, reply), 'text');
       this.reload();
       task = this.state.tasks[task.id] || task;
       gs = ensureGuestState(this.state, this.config, task.guestId);
@@ -531,9 +996,22 @@ export class GuestBridge {
       gs.lastError = null;
       gs.lastErrorAt = null;
       finishTask(this.state, task, 'replied', sentAt, {
-        reply,
+        reply: outgoing,
         outbox: { ...task.outbox, status: 'sent', sentAt: iso(sentAt), receiptId: String(result?.id || result?.messageId || '') },
       });
+      const fromLabel = task.peerName || '主人';
+      const diary = await appendGuestDiary(cfg, {
+        kind: 'talk',
+        text: `${fromLabel}：${task.text}｜小舟：${reply}`,
+        source: 'QQ群聊自动摘录',
+        visibility: 'public',
+        tags: ['qq', 'group'],
+      });
+      if (diary?.ok) gs.lastMemoryError = null;
+      else if (diary && !diary.skipped) {
+        gs.lastMemoryError = diary.error || 'diary_append_failed';
+        this.logger?.warn?.(`guest diary append failed (${task.id}): ${diary.error}`);
+      }
     } catch (error) {
       this.reload();
       task = this.state.tasks[task.id] || task;
@@ -543,7 +1021,7 @@ export class GuestBridge {
       gs.lastError = 'unknown:send_maybe_delivered';
       gs.lastErrorAt = iso(at);
       finishTask(this.state, task, 'unknown', at, {
-        reply,
+        reply: outgoing,
         outbox: { ...task.outbox, status: 'unknown', failedAt: iso(at) },
       });
       this.logger?.warn?.(`guest send result unknown (${task.id}); not retrying`);
@@ -570,8 +1048,21 @@ export function summarizeState(config, state) {
         : null,
       claimPending: Boolean(gs?.claim || gs?.claimCandidate),
       claimCandidate: gs?.claimCandidate || null,
+      recentCount: Array.isArray(gs?.recent) ? gs.recent.length : 0,
+      knownMentionNames: Object.keys(gs?.knownMentions || {}),
+      peerNames: guestPeers(cfg).map((p) => p.name),
+      heartbeat: gs?.heartbeat ? {
+        enabled: gs.heartbeat.enabled !== false,
+        nextDueAt: gs.heartbeat.nextDueAt ? iso(gs.heartbeat.nextDueAt) : null,
+        lastBeatAt: gs.heartbeat.lastBeatAt || null,
+        lastDecisionAt: gs.heartbeat.lastDecisionAt || null,
+        lastResult: gs.heartbeat.lastResult || null,
+        lastKnockAt: gs.heartbeat.lastKnockAt || null,
+        beats: gs.heartbeat.beats || 0,
+      } : null,
       stats: gs?.stats || null,
       lastError: gs?.lastError || null,
+      lastMemoryError: gs?.lastMemoryError || null,
     };
   }
   return { masterEnabled: Boolean(state?.masterEnabled), queued: (state?.queue || []).length, guests };

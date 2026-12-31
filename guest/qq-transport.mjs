@@ -75,6 +75,32 @@ export async function createQqTransport({ appId, appSecret, sdk, logger = consol
     async sendText(target, text) {
       return await bot.sendText(target, text);
     },
+    async sendMarkdownReply(target, markdown) {
+      const targetId = String(target?.targetId || target?.groupOpenid || target?.id || '').trim();
+      if (!targetId) throw new Error('guest_group_target_required');
+      if (typeof bot.send !== 'function') throw new Error('guest_sdk_send_unavailable');
+      const msgId = String(target?.msgId || '').trim();
+      if (!msgId) throw new Error('guest_reply_msg_id_required');
+      // Passive reply (msg_id from the inbound @) in QQ markdown so that
+      // <qqbot-at-user id="..." /> renders as a real mention and wakes the target bot.
+      return await bot.send({
+        target: { scope: 'group', targetId, msgId },
+        msgType: 2,
+        markdown: { content: String(markdown ?? '') },
+      });
+    },
+    async sendProactive(target, markdown) {
+      const targetId = String(target?.targetId || target?.groupOpenid || target?.id || '').trim();
+      if (!targetId) throw new Error('guest_group_target_required');
+      if (typeof bot.send !== 'function') throw new Error('guest_sdk_send_unavailable');
+      // Proactive group message (msgId omitted) with QQ markdown so that
+      // <qqbot-at-user id="..." /> renders as a real mention.
+      return await bot.send({
+        target: { scope: 'group', targetId },
+        msgType: 2,
+        markdown: { content: String(markdown ?? '') },
+      });
+    },
     stop() {
       try { bot.stop?.(); } catch { /* ignore */ }
     },
