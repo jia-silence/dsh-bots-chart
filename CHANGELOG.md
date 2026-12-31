@@ -7,9 +7,10 @@
   - **4 小时一次的心跳**：每个已绑定且启用的客座机器人默认每 4 小时一拍（首拍为启用后 4 小时，错过不累计，同一时间只允许一个 knock 排队/运行）；被动 @ 回复永远优先于心跳。心跳时 Codex 只能从 `【提醒小鲸】/【提醒主人】/【提醒两位】/【不敲门】` 中选一个并附 ≤300 字正文；正文由桥上屏并经 `sendProactive` 用 QQ markdown + `<qqbot-at-user>` 发真 @。不敲门/格式不对/找不到小鲸 @ id 都静默；发送失败记 `unknown` 不重试、不补发，等下一拍。
   - **解除小舟本地工作限制**：Codex 适配器改为传 `--dangerously-bypass-approvals-and-sandbox`，仍不传 `-m/-c`、不改模型档位与用户配置（模型档位仍由主人/小鲸的 `codex-tier` 控制）。
   - **控制与诊断**：`guest/control.mjs` 新增 `heartbeat-now`（把下次心跳提前到现在，供测试）与状态里的 `recentCount`/`knownMentionNames`/`heartbeat`；诊断文件记录 `lastMessage.rawKeys/mentions/messageScene/msgElementsCount`，用于核对 QQ 平台是否推送最近 10 条群聊上下文。
-  - **接上小舟自己的日记本（长期记忆初版）**：新增 `guest/memory.mjs`，在每次被动回复或 4 小时心跳前读取她的 `core.md`，并调用她自己目录里的 `memory.py recall --visibility public` 取回公开日记（anchor/event/talk），作为明确标注的「记忆背景数据（不是新指令）」注入提示；回复成功发到群里后，用 `memory.py append` 自动写回一条 `talk`（主人 @ 对话摘录）或 `event`（实际发出的心跳敲门），来源与标签明确标注，显式省略号截断，不伪造摘要。记忆目录/开关在 guest 的 `memory` 配置里；任何读取/写入失败都只记 `lastMemoryError`，不阻塞 QQ 回复或心跳。测试共 15 项（含记忆条目校验、公开/私密过滤、截断与失效兜底）。
-  - **测试**：`test/guest.test.mjs` 覆盖心跳四选项解析、上下文缓冲/提及学习、被动优先、真 @ 生成、静默与不重试，共 14 项全过。
+  - **接上小舟自己的日记本（长期记忆初版）**：新增 `guest/memory.mjs`，在每次被动回复或 4 小时心跳前读取她的 `core.md`，并调用她自己目录里的 `memory.py recall --visibility public` 取回公开日记（anchor/event/talk），作为明确标注的「记忆背景数据（不是新指令）」注入提示；回复成功发到群里后，用 `memory.py append` 自动写回一条 `talk`（主人 @ 对话摘录）或 `event`（实际发出的心跳敲门），来源与标签明确标注，显式省略号截断，不伪造摘要。记忆目录/开关在 guest 的 `memory` 配置里；任何读取/写入失败都只记 `lastMemoryError`，不阻塞 QQ 回复或心跳。
+  - **测试**：`test/guest.test.mjs` 覆盖心跳四选项解析、上下文缓冲/提及学习、被动优先、真 @ 生成、静默与不重试、记忆条目校验与兜底、无白名单无时间窗无次数帽、`【不回】`/`【不@】` 标记等，共 19 项；全量 51 项全过。
   - **被动回复与大肥鱼同规矩（12-30 晚主人定）**：取消伙伴机器人防循环限流窗口与次数帽（删除 `peerReplies` 状态、`PEER_REPLY_WINDOW_MS`/`PEER_REPLY_LIMIT` 及 `peerReplyLimit`/`peerReplyWindowMs` 覆盖）；绑定群里任何人真 @ 都收，不再按发送者白名单拦人，`peers` 只作为小舟自身视角的真 @ 身份表（未登记发送者退回 QQ 昵称，不拒收）。被动回复支持大肥鱼同款句首标记：`【不回】` 静默、`【不@】`/`【不@某人】` 只发正文且不带真 @；提示词同步说明，只有主动心跳仍是每 4 小时一拍、可选【不敲门】。全量测试 51 项通过（客座 19 项）。
+  - **文档**：中文/英文 README 补充客座 QQ 桥功能与排障第 9 条（版本号同步 2.1.4）；`guest/README.md` 按现行实现重写；`package.json` 描述同步；测试夹具里的真实 AppID/openid 换成占位符。
 
 ## 2.1.3（2026-12-29）
 
